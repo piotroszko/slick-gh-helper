@@ -5,6 +5,7 @@ pub mod pr;
 mod server;
 #[cfg(test)]
 mod test_support;
+mod update;
 mod validation;
 
 pub use accounts::{get_accounts, get_token, order_accounts, parse_accounts, Account};

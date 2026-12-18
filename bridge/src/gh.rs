@@ -85,14 +85,15 @@ fn stop_child(
     }
 }
 
-fn run_command_with_timeout(
+pub(crate) fn run_command_with_timeout(
     command: &mut Command,
     timeout: Duration,
+    missing_detail: &str,
 ) -> Result<CommandOutput, GhError> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
-            GhError::missing("gh CLI not found on PATH.")
+            GhError::missing(missing_detail)
         } else {
             GhError::detail(error.to_string())
         }
@@ -171,7 +172,7 @@ impl GhRunner for SystemGh {
             .env("GH_NO_UPDATE_NOTIFIER", "1")
             .env("NO_COLOR", "1");
         apply_auth_env(&mut command, token);
-        run_command_with_timeout(&mut command, GH_TIMEOUT)
+        run_command_with_timeout(&mut command, GH_TIMEOUT, "gh CLI not found on PATH.")
     }
 }
 
@@ -229,7 +230,7 @@ mod tests {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "sleep 5"]);
         let started = Instant::now();
-        let result = run_command_with_timeout(&mut command, Duration::from_millis(120));
+        let result = run_command_with_timeout(&mut command, Duration::from_millis(120), "missing");
         assert!(started.elapsed() < Duration::from_secs(2));
         let error = result.unwrap_err();
         assert!(error.detail.to_lowercase().contains("timed out"));
@@ -241,7 +242,8 @@ mod tests {
     fn command_runner_captures_output_without_timeout() {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "printf hello"]);
-        let result = run_command_with_timeout(&mut command, Duration::from_secs(2)).unwrap();
+        let result =
+            run_command_with_timeout(&mut command, Duration::from_secs(2), "missing").unwrap();
         assert_eq!(result.stdout, "hello");
         assert!(result.success);
     }

@@ -227,6 +227,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<BridgeState>) {
 
 pub fn run_server(host: &str, port: u16, runner: Arc<dyn GhRunner>) -> std::io::Result<()> {
     let listener = TcpListener::bind((host, port))?;
+    crate::update::spawn_updater();
     let state = Arc::new(BridgeState::new(runner));
     println!("[gh-helper-bridge] listening on http://{host}:{port}");
     for incoming in listener.incoming() {

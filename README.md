@@ -64,6 +64,32 @@ Bridge endpoints are read-only and validated:
 
 The bridge discovers accounts with `gh auth status --hostname <host> --json hosts`, calls `gh auth token --hostname <host> --user <login>`, and passes each token to `gh api --hostname <host> ...` via `GH_TOKEN`. It tries the cached account first, then active and remaining accounts. `gh` is invoked directly with no shell, and any `gh` command still running after 20 seconds is killed and reported as unavailable (not cached). If no account can read the PR, it returns `no-access` and the plugin skips the badge.
 
+### Bridge self-update
+
+The bridge checks `bridge/update.json` in the repository on startup and every 6 hours. If the manifest has a newer version for the current platform (`macos-aarch64`, `macos-x86_64`, or `macos-universal`), it downloads the asset with `curl`, verifies its SHA-256, atomically replaces its own executable, and re-execs the new binary. Updates are skipped if the manifest is missing/down, the version is not newer, the asset is absent, or the checksum does not match.
+
+Manifest format:
+
+```json
+{
+  "version": "0.2.0",
+  "assets": {
+    "macos-universal": {
+      "url": "https://github.com/piotroszko/slick-gh-helper/releases/download/bridge-v0.2.0/slick-gh-bridge-macos-universal",
+      "sha256": "<64-char hex sha256>"
+    }
+  }
+}
+```
+
+To publish a bridge update on macOS:
+
+```bash
+./scripts/release-bridge-macos.sh 0.2.0
+```
+
+That builds a universal macOS binary with the version embedded, uploads it as a GitHub Release asset, and updates `bridge/Cargo.toml` plus `bridge/update.json`. Commit and push those files (and `bridge/Cargo.lock`) so local builds match the released version and running bridges see the update. Set `GH_BRIDGE_NO_UPDATE=1` to disable self-updates temporarily; `GH_BRIDGE_UPDATE_INTERVAL_SECS` overrides the check interval (minimum 60 seconds).
+
 ## Behavior
 
 - Scans message `text`, `blocks`, and `attachments` for PR URLs on configured hosts (`github.com` by default).
