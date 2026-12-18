@@ -1,0 +1,49 @@
+import type { SettingsSchema } from '$slick';
+
+export const id = 'GhHelper';
+export const pluginName = 'GitHub PR Helper';
+export const description =
+  'Shows approval counts and merged status for GitHub pull request links in Slack messages.';
+export const defaultEnabled = false;
+
+export const settings = {
+  mode: {
+    type: 'select',
+    label: 'Fetch mode',
+    description: 'Use GitHub REST requests directly or the local gh CLI bridge.',
+    default: 'api',
+    options: [
+      { value: 'api', label: 'GitHub REST API (no CLI)' },
+      { value: 'bridge', label: 'Local gh CLI bridge' },
+    ],
+  },
+  token: {
+    type: 'text',
+    label: 'GitHub token (optional)',
+    description:
+      'Fine-grained or classic token for private repositories and higher rate limits. Leave blank for public repositories.',
+    default: '',
+    when: { setting: 'mode', is: 'api' },
+  },
+  bridgeUrl: {
+    type: 'text',
+    label: 'Local bridge URL',
+    description: 'Address of the local Rust bridge. Defaults to http://127.0.0.1:47821.',
+    default: 'http://127.0.0.1:47821',
+    when: { setting: 'mode', is: 'bridge' },
+  },
+  statusCacheMinutes: {
+    type: 'number',
+    label: 'PR status cache (minutes)',
+    description: 'How long to reuse a non-merged PR status before asking again.',
+    default: 5,
+    min: 1,
+    max: 1440,
+  },
+  hosts: {
+    type: 'text',
+    label: 'GitHub hosts',
+    description: 'Comma-separated GitHub hosts recognized in PR links.',
+    default: 'github.com',
+  },
+} as const satisfies SettingsSchema;

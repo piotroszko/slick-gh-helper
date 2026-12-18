@@ -1,0 +1,637 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { build } from 'esbuild';
+
+type ReactNode = {
+  type: unknown;
+  props: Record<string, unknown>;
+  children: unknown[];
+};
+
+function isReactNode(value: unknown): value is ReactNode {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'type' in value &&
+    'props' in value &&
+    'children' in value
+  );
+}
+
+const reactEffects: (() => void)[] = [];
+
+function createElement(
+  type: unknown,
+  props: Record<string, unknown> | null,
+  ...children: unknown[]
+): ReactNode {
+  return { type, props: props ?? {}, children: children.flat(Infinity) };
+}
+
+const globalWithReact = globalThis as unknown as {
+  React: {
+    Fragment: symbol;
+    createElement: typeof createElement;
+    useEffect: (effect: () => void) => void;
+  };
+};
+globalWithReact.React = {
+  Fragment: Symbol('Fragment'),
+  createElement,
+  useEffect: (effect) => {
+    reactEffects.push(effect);
+  },
+};
+
+const bundle = await build({
+  entryPoints: [new URL('./index.ts', import.meta.url).pathname],
+  bundle: true,
+  write: false,
+  platform: 'node',
+  format: 'esm',
+  plugins: [
+    {
+      name: 'slick-stub',
+      setup(builder) {
+        builder.onResolve({ filter: /^\$slick$/ }, () => ({ path: '$slick', namespace: 'slick-stub' }));
+        builder.onLoad({ filter: /.*/, namespace: 'slick-stub' }, () => ({
+          loader: 'js',
+          contents: `export class SlickPlugin {
+            constructor(api, config) { this.api = api; this.config = config; this.logs = []; }
+            log(...args) { this.logs.push(args); }
+          }`,
+        }));
+      },
+    },
+  ],
+});
+
+type PluginConstructor = new (
+  api: unknown,
+  config: Record<string, unknown>,
+) => { start(): void | Promise<void>; stop(): void | Promise<void> };
+
+// The plugin is bundled as a data URL like Slick's user plugin loader does, so it cannot be imported statically.
+const moduleUrl = `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0]!.text).toString('base64')}`;
+const { default: GhHelper } = (await import(moduleUrl)) as { default: PluginConstructor };
+
+type FetchCall = { url: string; init?: RequestInit };
+
+type FetchImpl = (url: string, init?: RequestInit) => Promise<{ status: number; body: string }>;
+
+type RowProps = { msg?: Record<string, unknown>; message?: Record<string, unknown> };
+type Patch = (Original: (props: RowProps) => ReactNode) => (props: RowProps) => ReactNode;
+
+type RenderResult = {
+  original: ReactNode | null;
+  badges: unknown;
+  runEffects(): void;
+};
+
+type Harness = {
+  plugin: { start(): void | Promise<void>; stop(): void | Promise<void> };
+  patches: Map<string, Patch>;
+  styles: { css: string | null; key?: string }[];
+  fetchCalls: FetchCall[];
+  storage: Map<string, unknown>;
+  render(component: string, props: RowProps): RenderResult;
+  setActive(active: boolean): void;
+};
+
+class MemoryStore<T> {
+  private value: T;
+  constructor(initial: T) {
+    this.value = initial;
+  }
+  get = () => this.value;
+  set = (next: T) => {
+    this.value = next;
+  };
+  update = (updater: (value: T) => T) => {
+    this.value = updater(this.value);
+  };
+  use = () => this.value;
+}
+
+class PersistentTestCache<T> {
+  private readonly memory = new Map<string, { value: T; expires: number }>();
+  private readonly storage: Map<string, unknown>;
+  private readonly name: string;
+  private readonly ttl: number | ((value: T) => number) | undefined;
+
+  constructor(storage: Map<string, unknown>, name: string, ttl?: number | ((value: T) => number)) {
+    this.storage = storage;
+    this.name = name;
+    this.ttl = ttl;
+  }
+
+  private storageKey(key: string) {
+    return `cache:${this.name}:${key}`;
+  }
+
+  async get(key: string, fetcher: (key: string) => Promise<T>): Promise<T> {
+    const now = Date.now();
+    const hit = this.memory.get(key);
+    if (hit && hit.expires > now) return hit.value;
+    const stored = this.storage.get(this.storageKey(key)) as { value: T; expires: number } | undefined;
+    if (stored && stored.expires > now) {
+      this.memory.set(key, stored);
+      return stored.value;
+    }
+    const value = await fetcher(key);
+    const ttlMs = typeof this.ttl === 'function' ? this.ttl(value) : (this.ttl ?? 0);
+    const entry = { value, expires: Date.now() + ttlMs };
+    this.storage.set(this.storageKey(key), entry);
+    this.memory.set(key, entry);
+    return value;
+  }
+}
+
+function createHarness(
+  fetchImpl: FetchImpl,
+  storage: Map<string, unknown> = new Map(),
+  config: Record<string, unknown> = {},
+): Harness {
+  const patches = new Map<string, Patch>();
+  const styles: { css: string | null; key?: string }[] = [];
+  const fetchCalls: FetchCall[] = [];
+  let active = true;
+  const api = {
+    id: 'GhHelper',
+    signal: new AbortController().signal,
+    loader: 'electron',
+    isActive: () => active,
+    fetch: async (url: string, init?: RequestInit) => {
+      fetchCalls.push({ url, init });
+      return fetchImpl(url, init);
+    },
+    Store: MemoryStore,
+    Cache: <T>(name: string, ttl?: number | ((value: T) => number)) =>
+      new PersistentTestCache<T>(storage, name, ttl),
+    storage: {
+      get: async <T>(key: string, fallback: T): Promise<T> => {
+        return storage.has(key) ? (storage.get(key) as T) : fallback;
+      },
+      set: async (key: string, value: unknown) => {
+        storage.set(key, value);
+        return true;
+      },
+      delete: async (key: string) => storage.delete(key),
+      keys: async () => [...storage.keys()],
+      entries: async <T>(prefix = '') => {
+        const entries = new Map<string, T>();
+        for (const [key, value] of storage) {
+          if (key.startsWith(prefix)) entries.set(key, value as T);
+        }
+        return entries;
+      },
+      clear: async () => {
+        storage.clear();
+        return true;
+      },
+    },
+    patchComponent<P>(
+      name: string,
+      replacement: (Original: (props: P) => ReactNode) => (props: P) => ReactNode,
+    ) {
+      const patch = replacement as unknown as Patch;
+      patches.set(name, patch);
+      return () => patches.delete(name);
+    },
+    setStyle(css: string | null, key?: string) {
+      styles.push({ css, key });
+    },
+  };
+
+  const plugin = new GhHelper(api, {
+    enabled: true,
+    mode: 'api',
+    token: '',
+    bridgeUrl: 'http://127.0.0.1:47821',
+    statusCacheMinutes: 5,
+    hosts: 'github.com',
+    ...config,
+  });
+
+  const render = (component: string, props: RowProps): RenderResult => {
+    const patch = patches.get(component);
+    assert.ok(patch, `${component} was not patched`);
+    reactEffects.length = 0;
+    const Original = (originalProps: RowProps): ReactNode => ({
+      type: 'Original',
+      props: originalProps as Record<string, unknown>,
+      children: [],
+    });
+    const wrapped = patch(Original);
+    const tree = wrapped(props);
+    if (tree.type !== globalWithReact.React.Fragment) {
+      return { original: tree, badges: null, runEffects: () => {} };
+    }
+    const original =
+      tree.children.find((child): child is ReactNode => isReactNode(child) && child.type === Original) ?? null;
+    const badgeElement = tree.children.find(
+      (child): child is ReactNode =>
+        isReactNode(child) && typeof child.type === 'function' && child.type !== Original,
+    );
+    if (!badgeElement) return { original, badges: null, runEffects: () => {} };
+    const Badges = badgeElement.type as (props: Record<string, unknown>) => unknown;
+    const badges = Badges(badgeElement.props);
+    return {
+      original,
+      badges,
+      runEffects: () => {
+        for (const effect of [...reactEffects]) effect();
+        reactEffects.length = 0;
+      },
+    };
+  };
+
+  return {
+    plugin,
+    patches,
+    styles,
+    fetchCalls,
+    storage,
+    render,
+    setActive: (next: boolean) => {
+      active = next;
+    },
+  };
+}
+
+function jsonResponse(body: unknown, status = 200): Promise<{ status: number; body: string }> {
+  return Promise.resolve({ status, body: JSON.stringify(body) });
+}
+
+function githubFetch(
+  handler: (path: string, init?: RequestInit) => Promise<{ status: number; body: string }>,
+): FetchImpl {
+  return (url, init) => handler(new URL(url).pathname + new URL(url).search, init);
+}
+
+function pullHandler(
+  pull: Record<string, unknown>,
+  reviews: unknown[] = [],
+): FetchImpl {
+  return githubFetch((path) => (path.includes('/reviews') ? jsonResponse(reviews) : jsonResponse(pull)));
+}
+
+function findBadges(tree: unknown): ReactNode[] {
+  const found: ReactNode[] = [];
+  const visit = (node: unknown) => {
+    if (!isReactNode(node)) return;
+    if (node.type === 'a') found.push(node);
+    for (const child of node.children) visit(child);
+  };
+  visit(tree);
+  return found;
+}
+
+function storedField(record: unknown, key: string): unknown {
+  assert.ok(typeof record === 'object' && record !== null && key in record);
+  return (record as Record<string, unknown>)[key];
+}
+
+async function settle() {
+  for (let i = 0; i < 50; i++) await Promise.resolve();
+}
+
+test('renders approval and merged badges and reuses the persistent status cache', async () => {
+  const storage = new Map<string, unknown>();
+  const harness = createHarness(
+    githubFetch((path) => {
+      if (path.includes('/pulls/12/reviews')) {
+        return jsonResponse([
+          { user: { login: 'alice' }, state: 'APPROVED' },
+          { user: { login: 'bob' }, state: 'APPROVED' },
+        ]);
+      }
+      if (path.includes('/pulls/12')) return jsonResponse({ state: 'open', merged: false });
+      return jsonResponse({ state: 'closed', merged: true, merged_at: '2026-01-01T00:00:00Z' });
+    }),
+    storage,
+  );
+  await harness.plugin.start();
+  assert.deepEqual([...harness.patches.keys()].sort(), ['Blocks', 'MessageText']);
+  assert.equal(harness.styles[0]?.key, 'badges');
+
+  const first = harness.render('MessageText', {
+    msg: { text: 'Review https://github.com/acme/app/pull/12 please' },
+  });
+  assert.ok(first.original);
+  first.runEffects();
+  await settle();
+  const firstTree = harness.render('MessageText', {
+    msg: { text: 'Review https://github.com/acme/app/pull/12 please' },
+  });
+  const badges = findBadges(firstTree.badges);
+  assert.equal(badges.length, 1);
+  assert.equal(badges[0]!.props.href, 'https://github.com/acme/app/pull/12');
+  assert.match(String(badges[0]!.children[0]), /acme\/app#12 · 2 approvals/);
+  assert.equal(harness.fetchCalls.length, 2);
+  assert.equal(
+    (harness.fetchCalls[0]!.init?.headers as Record<string, string>).authorization,
+    undefined,
+  );
+  assert.ok(storage.has('cache:pr-status:github.com/acme/app#12|api:anon'));
+
+  const second = harness.render('Blocks', {
+    msg: {
+      blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'https://github.com/acme/app/pull/13' } }],
+    },
+  });
+  second.runEffects();
+  await settle();
+  const secondTree = harness.render('Blocks', {
+    msg: {
+      blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'https://github.com/acme/app/pull/13' } }],
+    },
+  });
+  const mergedBadge = findBadges(secondTree.badges)[0]!;
+  assert.match(String(mergedBadge.children[0]), /acme\/app#13 · merged/);
+  assert.equal(harness.fetchCalls.length, 3);
+
+  // A new plugin instance reuses the persisted cache without hitting GitHub again.
+  const restarted = createHarness(
+    () => {
+      throw new Error('GitHub should not be called while the persisted cache is fresh');
+    },
+    storage,
+  );
+  restarted.plugin.start();
+  const cached = restarted.render('MessageText', {
+    msg: { text: 'https://github.com/acme/app/pull/12' },
+  });
+  cached.runEffects();
+  await settle();
+  const cachedTree = restarted.render('MessageText', {
+    msg: { text: 'https://github.com/acme/app/pull/12' },
+  });
+  assert.match(String(findBadges(cachedTree.badges)[0]!.children[0]), /2 approvals/);
+  assert.equal(restarted.fetchCalls.length, 0);
+});
+
+test('sends the configured token and separates token cache entries', async () => {
+  const storage = new Map<string, unknown>();
+  const tokenHarness = createHarness(pullHandler({ state: 'open', merged: false }, []), storage, {
+    token: 'ghp_secret',
+  });
+  tokenHarness.plugin.start();
+  const attempt = tokenHarness.render('MessageText', {
+    msg: { text: 'https://github.com/acme/app/pull/30' },
+  });
+  attempt.runEffects();
+  await settle();
+  assert.equal(
+    (tokenHarness.fetchCalls[0]!.init?.headers as Record<string, string>).authorization,
+    'Bearer ghp_secret',
+  );
+  assert.ok(storage.has('cache:pr-status:github.com/acme/app#30|api:token'));
+
+  const anonHarness = createHarness(pullHandler({ state: 'open', merged: false }, []), storage);
+  anonHarness.plugin.start();
+  const anon = anonHarness.render('MessageText', {
+    msg: { text: 'https://github.com/acme/app/pull/30' },
+  });
+  anon.runEffects();
+  await settle();
+  assert.equal(anonHarness.fetchCalls.length, 2);
+  assert.equal(
+    (anonHarness.fetchCalls[0]!.init?.headers as Record<string, string>).authorization,
+    undefined,
+  );
+});
+
+test('skips and caches PRs that GitHub returns 404 for', async () => {
+  const storage = new Map<string, unknown>();
+  const notFound = createHarness(() => jsonResponse({ message: 'Not Found' }, 404), storage);
+  notFound.plugin.start();
+  const attempt = notFound.render('MessageText', {
+    msg: { text: 'https://github.com/acme/private/pull/1' },
+  });
+  attempt.runEffects();
+  await settle();
+  const after = notFound.render('MessageText', {
+    msg: { text: 'https://github.com/acme/private/pull/1' },
+  });
+  assert.equal(after.badges, null);
+  assert.equal(storedField(storage.get('cache:pr-status:github.com/acme/private#1|api:anon'), 'value'), null);
+
+  const second = createHarness(() => jsonResponse({ message: 'Not Found' }, 404), storage);
+  second.plugin.start();
+  const cached = second.render('MessageText', {
+    msg: { text: 'https://github.com/acme/private/pull/1' },
+  });
+  cached.runEffects();
+  await settle();
+  assert.equal(second.fetchCalls.length, 0);
+});
+
+test('does not cache API errors, so the next lookup recovers', async () => {
+  const storage = new Map<string, unknown>();
+  const failing = createHarness(() => jsonResponse({ message: 'Server Error' }, 500), storage);
+  failing.plugin.start();
+  const attempt = failing.render('MessageText', {
+    msg: { text: 'https://github.com/acme/app/pull/20' },
+  });
+  attempt.runEffects();
+  await settle();
+  assert.equal(storage.has('cache:pr-status:github.com/acme/app#20|api:anon'), false);
+
+  const healthy = createHarness(pullHandler({ state: 'open', merged: false }, []), storage);
+  healthy.plugin.start();
+  const recovered = healthy.render('MessageText', {
+    msg: { text: 'https://github.com/acme/app/pull/20' },
+  });
+  recovered.runEffects();
+  await settle();
+  const tree = healthy.render('MessageText', {
+    msg: { text: 'https://github.com/acme/app/pull/20' },
+  });
+  assert.match(String(findBadges(tree.badges)[0]!.children[0]), /0 approvals/);
+  assert.equal(healthy.fetchCalls.length, 2);
+});
+
+test('bridge mode uses repo-account cache, falls back across accounts, and persists results', async () => {
+  const storage = new Map<string, unknown>();
+  const requests: Record<string, unknown>[] = [];
+  const bridgeFetch = (url: string, init?: RequestInit) => {
+    assert.equal(new URL(url).pathname, '/pr');
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    requests.push(body);
+    if (body.account === 'bob') {
+      return jsonResponse({
+        ok: true,
+        account: 'bob',
+        status: { state: 'open', merged: false, approvals: 1 },
+      });
+    }
+    return jsonResponse({
+      ok: true,
+      account: 'alice',
+      status: { state: 'merged', merged: true, approvals: 0 },
+    });
+  };
+  const harness = createHarness(bridgeFetch, storage, { mode: 'bridge' });
+  harness.plugin.start();
+
+  const attempt = harness.render('MessageText', {
+    msg: { text: 'https://github.com/acme/app/pull/40' },
+  });
+  attempt.runEffects();
+  await settle();
+  const tree = harness.render('MessageText', {
+    msg: { text: 'https://github.com/acme/app/pull/40' },
+  });
+  assert.match(String(findBadges(tree.badges)[0]!.children[0]), /merged/);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]!.account, undefined);
+  assert.deepEqual(storedField(storage.get('repo-account:github.com/acme/app'), 'account'), 'alice');
+  assert.ok(storage.has('cache:pr-status:github.com/acme/app#40|bridge'));
+
+  // A fresh instance sends the persisted account as the hint.
+  const second = createHarness(bridgeFetch, storage, { mode: 'bridge' });
+  second.plugin.start();
+  const secondAttempt = second.render('MessageText', {
+    msg: { text: 'https://github.com/acme/app/pull/41' },
+  });
+  secondAttempt.runEffects();
+  await settle();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1]!.account, 'alice');
+});
+
+test('bridge mode skips and negatively caches repos with no accessible account', async () => {
+  const storage = new Map<string, unknown>();
+  const first = createHarness(() => jsonResponse({ ok: false, reason: 'no-access' }), storage, {
+    mode: 'bridge',
+  });
+  first.plugin.start();
+  const attempt = first.render('MessageText', {
+    msg: { text: 'https://github.com/acme/private/pull/2' },
+  });
+  attempt.runEffects();
+  await settle();
+  assert.equal(storedField(storage.get('repo-account:github.com/acme/private'), 'account'), null);
+  assert.equal(first.fetchCalls.length, 1);
+
+  const second = createHarness(
+    () => {
+      throw new Error('bridge should not be called while the negative account cache is fresh');
+    },
+    storage,
+    { mode: 'bridge' },
+  );
+  second.plugin.start();
+  const cached = second.render('MessageText', {
+    msg: { text: 'https://github.com/acme/private/pull/2' },
+  });
+  cached.runEffects();
+  await settle();
+  assert.equal(second.fetchCalls.length, 0);
+});
+
+test('bridge mode does not cache bridge outages and recovers when the bridge returns', async () => {
+  const storage = new Map<string, unknown>();
+  const offline = createHarness(
+    () =>
+      Promise.resolve({
+        status: 502,
+        body: JSON.stringify({ ok: false, reason: 'unavailable', message: 'bridge offline' }),
+      }),
+    storage,
+    { mode: 'bridge' },
+  );
+  offline.plugin.start();
+  const attempt = offline.render('MessageText', {
+    msg: { text: 'https://github.com/acme/app/pull/50' },
+  });
+  attempt.runEffects();
+  await settle();
+  assert.equal([...storage.keys()].some((key) => key.startsWith('cache:pr-status:')), false);
+  assert.equal(storage.has('repo-account:github.com/acme/app'), false);
+
+  const online = createHarness(
+    () =>
+      jsonResponse({
+        ok: true,
+        account: 'alice',
+        status: { state: 'open', merged: false, approvals: 3 },
+      }),
+    storage,
+    { mode: 'bridge' },
+  );
+  online.plugin.start();
+  const recovered = online.render('MessageText', {
+    msg: { text: 'https://github.com/acme/app/pull/50' },
+  });
+  recovered.runEffects();
+  await settle();
+  const tree = online.render('MessageText', {
+    msg: { text: 'https://github.com/acme/app/pull/50' },
+  });
+  assert.match(String(findBadges(tree.badges)[0]!.children[0]), /3 approvals/);
+});
+
+test('does not cache a cancellation when the plugin becomes inactive mid-request', async () => {
+  const storage = new Map<string, unknown>();
+  const gate = Promise.withResolvers<{ status: number; body: string }>();
+  const harness = createHarness((url) => {
+    if (new URL(url).pathname.endsWith('/reviews')) return jsonResponse([]);
+    return gate.promise;
+  }, storage);
+  harness.plugin.start();
+
+  const attempt = harness.render('MessageText', {
+    msg: { text: 'https://github.com/acme/app/pull/60' },
+  });
+  attempt.runEffects();
+  await settle();
+  harness.setActive(false);
+  gate.resolve({
+    status: 200,
+    body: JSON.stringify({ state: 'open', merged: false }),
+  });
+  await settle();
+  assert.equal(
+    [...storage.keys()].some((key) => key.startsWith('cache:pr-status:')),
+    false,
+  );
+
+  harness.setActive(true);
+  const retry = harness.render('MessageText', {
+    msg: { text: 'https://github.com/acme/app/pull/60' },
+  });
+  retry.runEffects();
+  await settle();
+  assert.equal(harness.fetchCalls.length, 4);
+  const tree = harness.render('MessageText', {
+    msg: { text: 'https://github.com/acme/app/pull/60' },
+  });
+  assert.match(String(findBadges(tree.badges)[0]!.children[0]), /0 approvals/);
+});
+
+test('ignores messages without configured PR links and does not fetch', async () => {
+  const harness = createHarness(() => jsonResponse({ state: 'open', merged: false }));
+  harness.plugin.start();
+  const plain = harness.render('MessageText', { msg: { text: 'https://github.com/acme/app/issues/4' } });
+  assert.equal(plain.badges, null);
+  const otherHost = harness.render('MessageText', {
+    msg: { text: 'https://ghe.example.com/acme/app/pull/4' },
+  });
+  assert.equal(otherHost.badges, null);
+
+  const blocksWithoutBlocks = harness.render('Blocks', {
+    msg: { text: 'https://github.com/acme/app/pull/4' },
+  });
+  assert.equal(blocksWithoutBlocks.badges, null);
+
+  const textWithBlocks = harness.render('MessageText', {
+    msg: {
+      text: 'https://github.com/acme/app/pull/4',
+      blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'https://github.com/acme/app/pull/4' } }],
+    },
+  });
+  assert.equal(textWithBlocks.badges, null);
+  assert.equal(harness.fetchCalls.length, 0);
+});

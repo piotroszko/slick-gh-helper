@@ -1,0 +1,576 @@
+// slick-plugin {"id":"GhHelper","name":"GitHub PR Helper","description":"Shows approval counts and merged status for GitHub pull request links in Slack messages."}
+(globalThis.__slickPlugins ??= []).push((require) => {
+var module = { exports: {} }, exports = module.exports;
+"use strict";
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+
+// src/plugins/GhHelper/index.ts
+var index_exports = {};
+__export(index_exports, {
+  default: () => GhHelper
+});
+module.exports = __toCommonJS(index_exports);
+var import_slick = require("$slick");
+
+// src/plugins/GhHelper/bridge.ts
+var STATUS_STATES = { open: true, closed: true, merged: true };
+function isObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function readStatus(value) {
+  if (!isObject(value)) return null;
+  if (typeof value.state !== "string" || STATUS_STATES[value.state] !== true) return null;
+  if (typeof value.merged !== "boolean") return null;
+  if (typeof value.approvals !== "number" || !Number.isInteger(value.approvals) || value.approvals < 0) {
+    return null;
+  }
+  return {
+    state: value.state,
+    merged: value.merged,
+    approvals: value.approvals
+  };
+}
+function bridgeEndpoint(baseUrl) {
+  let parsed;
+  try {
+    parsed = new URL(baseUrl.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  return `${parsed.href.replace(/\/+$/, "")}/pr`;
+}
+async function lookupPr(fetchFn, baseUrl, request) {
+  const endpoint = bridgeEndpoint(baseUrl);
+  if (!endpoint) return { kind: "unavailable", message: "Invalid bridge URL." };
+  let response;
+  try {
+    response = await fetchFn(endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(request)
+    });
+  } catch (error) {
+    return {
+      kind: "unavailable",
+      message: error instanceof Error ? error.message : "Bridge request failed."
+    };
+  }
+  let data;
+  try {
+    data = JSON.parse(response.body);
+  } catch {
+    return {
+      kind: "unavailable",
+      message: `Bridge returned HTTP ${response.status} with invalid JSON.`
+    };
+  }
+  if (!isObject(data)) {
+    return { kind: "unavailable", message: `Bridge returned HTTP ${response.status}.` };
+  }
+  if (data.ok === true) {
+    const account = typeof data.account === "string" && data.account ? data.account : null;
+    const status = readStatus(data.status);
+    if (!account || !status) return { kind: "unavailable", message: "Bridge response was malformed." };
+    return { kind: "ok", account, status };
+  }
+  if (data.ok === false && data.reason === "no-access") return { kind: "no-access" };
+  const message = typeof data.message === "string" && data.message ? data.message : typeof data.reason === "string" && data.reason ? data.reason : `Bridge returned HTTP ${response.status}.`;
+  return { kind: "unavailable", message };
+}
+
+// src/plugins/GhHelper/pr.ts
+var DEFAULT_HOSTS = ["github.com"];
+var HOST_RE = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
+var SEGMENT_RE = /^[A-Za-z0-9_.-]+$/;
+var PR_URL_RE = /https?:\/\/([a-z0-9.-]+)\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)/gi;
+var MAX_DEPTH = 10;
+var MAX_NODES = 5e3;
+var MESSAGE_FIELDS = ["text", "pretext", "blocks", "attachments"];
+function normalizeHost(value) {
+  if (typeof value !== "string") return null;
+  const host = value.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  if (!host || host.length > 253 || !host.includes(".") || !HOST_RE.test(host)) return null;
+  return host;
+}
+function parseHosts(value) {
+  const raw = Array.isArray(value) ? value : typeof value === "string" ? value.split(/[\s,]+/) : [];
+  const hosts = [];
+  for (const entry of raw) {
+    const host = normalizeHost(entry);
+    if (host && !hosts.includes(host)) hosts.push(host);
+  }
+  return hosts.length ? hosts : [...DEFAULT_HOSTS];
+}
+function makeRef(hostRaw, owner, repo, numberRaw, hosts) {
+  const host = normalizeHost(hostRaw);
+  if (!host || !hosts.includes(host)) return null;
+  if (!SEGMENT_RE.test(owner) || !SEGMENT_RE.test(repo)) return null;
+  if (owner === "." || owner === ".." || repo === "." || repo === "..") return null;
+  const number = Number(numberRaw);
+  if (!Number.isSafeInteger(number) || number <= 0) return null;
+  const ownerKey = owner.toLowerCase();
+  const repoKeyPart = repo.toLowerCase();
+  return {
+    url: `https://${host}/${owner}/${repo}/pull/${number}`,
+    host,
+    owner,
+    repo,
+    number,
+    key: `${host}/${ownerKey}/${repoKeyPart}#${number}`,
+    repoKey: `${host}/${ownerKey}/${repoKeyPart}`
+  };
+}
+function extractPrRefsFromText(text, hosts = DEFAULT_HOSTS) {
+  const refs = [];
+  const seen = /* @__PURE__ */ new Set();
+  PR_URL_RE.lastIndex = 0;
+  let match;
+  while (match = PR_URL_RE.exec(text)) {
+    const ref = makeRef(match[1], match[2], match[3], match[4], hosts);
+    if (ref && !seen.has(ref.key)) {
+      seen.add(ref.key);
+      refs.push(ref);
+    }
+  }
+  return refs;
+}
+function collectPrRefs(message, hosts = DEFAULT_HOSTS) {
+  const refs = [];
+  const seen = /* @__PURE__ */ new Set();
+  const visited = /* @__PURE__ */ new WeakSet();
+  let nodes = 0;
+  const addText = (text) => {
+    for (const ref of extractPrRefsFromText(text, hosts)) {
+      if (seen.has(ref.key)) continue;
+      seen.add(ref.key);
+      refs.push(ref);
+    }
+  };
+  const visit = (value, depth) => {
+    if (depth > MAX_DEPTH || nodes >= MAX_NODES) return;
+    nodes++;
+    if (typeof value === "string") {
+      addText(value);
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    if (visited.has(value)) return;
+    visited.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, depth + 1);
+      return;
+    }
+    for (const nested of Object.values(value)) {
+      if (typeof nested === "string" || nested && typeof nested === "object") {
+        visit(nested, depth + 1);
+      }
+    }
+  };
+  if (typeof message === "string") {
+    visit(message, 0);
+  } else if (message && typeof message === "object") {
+    for (const field of MESSAGE_FIELDS) {
+      visit(message[field], 0);
+    }
+  }
+  return refs;
+}
+function reviewLogin(review) {
+  const user = review.user;
+  if (typeof user === "object" && user !== null && "login" in user && typeof user.login === "string") {
+    return user.login;
+  }
+  const author = review.author;
+  if (typeof author === "object" && author !== null && "login" in author && typeof author.login === "string") {
+    return author.login;
+  }
+  return null;
+}
+function countApprovals(reviews) {
+  const latest = /* @__PURE__ */ new Map();
+  for (const review of reviews) {
+    if (!review || typeof review !== "object" || Array.isArray(review)) continue;
+    const login = reviewLogin(review);
+    if (!login) continue;
+    const state = "state" in review && typeof review.state === "string" ? review.state.toUpperCase() : "";
+    if (state === "APPROVED") latest.set(login.toLowerCase(), true);
+    else if (state === "CHANGES_REQUESTED" || state === "DISMISSED") latest.set(login.toLowerCase(), false);
+  }
+  let approvals = 0;
+  for (const approved of latest.values()) {
+    if (approved) approvals++;
+  }
+  return approvals;
+}
+function formatPrStatus(status) {
+  if (status.merged) return "merged";
+  return `${status.approvals} ${status.approvals === 1 ? "approval" : "approvals"}`;
+}
+
+// src/plugins/GhHelper/github.ts
+var STATUS_STATES2 = {
+  open: "open",
+  closed: "closed",
+  merged: "merged"
+};
+function authMode(token) {
+  return typeof token === "string" && token.trim() ? "token" : "anon";
+}
+function apiBase(host) {
+  return host === "github.com" ? "https://api.github.com" : `https://${host}/api/v3`;
+}
+function prApiUrl(host, owner, repo, number, suffix = "") {
+  const base = apiBase(host);
+  return `${base}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${number}${suffix}`;
+}
+function githubHeaders(token) {
+  const headers = {
+    accept: "application/vnd.github+json",
+    "x-github-api-version": "2022-11-28"
+  };
+  if (typeof token === "string" && token.trim()) headers.authorization = `Bearer ${token.trim()}`;
+  return headers;
+}
+function readJsonObject(body) {
+  let value;
+  try {
+    value = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  return value;
+}
+function readJsonArray(body) {
+  let value;
+  try {
+    value = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  return Array.isArray(value) ? value : null;
+}
+function apiErrorMessage(status, body) {
+  const data = readJsonObject(body);
+  if (data && typeof data.message === "string" && data.message.trim()) {
+    return `GitHub API (${status}): ${data.message.trim().slice(0, 160)}`;
+  }
+  return `GitHub API returned HTTP ${status}.`;
+}
+function summarizePull(pull, reviews) {
+  const rawState = typeof pull.state === "string" ? pull.state.toUpperCase() : "";
+  const merged = pull.merged === true || typeof pull.merged_at === "string" && pull.merged_at !== "" || rawState === "MERGED";
+  const state = merged ? "merged" : STATUS_STATES2[rawState.toLowerCase()] ?? "open";
+  return { state, merged, approvals: countApprovals(reviews) };
+}
+async function fetchReviews(fetchFn, pr, headers) {
+  const reviews = [];
+  const base = prApiUrl(pr.host, pr.owner, pr.repo, pr.number, "/reviews");
+  for (let page = 1; page <= 10; page++) {
+    const url = `${base}?per_page=100&page=${page}`;
+    let response;
+    try {
+      response = await fetchFn(url, { headers });
+    } catch (error) {
+      return {
+        ok: false,
+        result: {
+          kind: "error",
+          message: error instanceof Error ? error.message : "GitHub request failed."
+        }
+      };
+    }
+    if (response.status !== 200) {
+      return { ok: false, result: { kind: "error", message: apiErrorMessage(response.status, response.body) } };
+    }
+    const batch = readJsonArray(response.body);
+    if (!batch) {
+      return { ok: false, result: { kind: "error", message: "GitHub returned invalid review JSON." } };
+    }
+    for (const review of batch) reviews.push(review);
+    if (batch.length < 100) break;
+  }
+  return { ok: true, reviews };
+}
+async function fetchPrStatus(fetchFn, pr, token) {
+  const headers = githubHeaders(token);
+  const url = prApiUrl(pr.host, pr.owner, pr.repo, pr.number);
+  let response;
+  try {
+    response = await fetchFn(url, { headers });
+  } catch (error) {
+    return {
+      kind: "error",
+      message: error instanceof Error ? error.message : "GitHub request failed."
+    };
+  }
+  if (response.status === 404) return { kind: "skip" };
+  if (response.status !== 200) {
+    return { kind: "error", message: apiErrorMessage(response.status, response.body) };
+  }
+  const pull = readJsonObject(response.body);
+  if (!pull) return { kind: "error", message: "GitHub returned invalid pull request JSON." };
+  const preview = summarizePull(pull, []);
+  if (preview.merged) return { kind: "ok", status: preview };
+  const reviews = await fetchReviews(fetchFn, pr, headers);
+  if (!reviews.ok) return reviews.result;
+  return { kind: "ok", status: summarizePull(pull, reviews.reviews) };
+}
+
+// src/plugins/GhHelper/meta.ts
+var id = "GhHelper";
+var pluginName = "GitHub PR Helper";
+var description = "Shows approval counts and merged status for GitHub pull request links in Slack messages.";
+var defaultEnabled = false;
+var settings = {
+  mode: {
+    type: "select",
+    label: "Fetch mode",
+    description: "Use GitHub REST requests directly or the local gh CLI bridge.",
+    default: "api",
+    options: [
+      { value: "api", label: "GitHub REST API (no CLI)" },
+      { value: "bridge", label: "Local gh CLI bridge" }
+    ]
+  },
+  token: {
+    type: "text",
+    label: "GitHub token (optional)",
+    description: "Fine-grained or classic token for private repositories and higher rate limits. Leave blank for public repositories.",
+    default: "",
+    when: { setting: "mode", is: "api" }
+  },
+  bridgeUrl: {
+    type: "text",
+    label: "Local bridge URL",
+    description: "Address of the local Rust bridge. Defaults to http://127.0.0.1:47821.",
+    default: "http://127.0.0.1:47821",
+    when: { setting: "mode", is: "bridge" }
+  },
+  statusCacheMinutes: {
+    type: "number",
+    label: "PR status cache (minutes)",
+    description: "How long to reuse a non-merged PR status before asking again.",
+    default: 5,
+    min: 1,
+    max: 1440
+  },
+  hosts: {
+    type: "text",
+    label: "GitHub hosts",
+    description: "Comma-separated GitHub hosts recognized in PR links.",
+    default: "github.com"
+  }
+};
+
+// src/plugins/GhHelper/index.ts
+var SKIP_TTL_MS = 10 * 60 * 1e3;
+var MERGED_TTL_MS = 24 * 60 * 60 * 1e3;
+var STYLE = `
+.slick-gh-helper-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+.slick-gh-helper-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border: 1px solid rgba(128, 128, 128, 0.45);
+  border-radius: 4px;
+  background: rgba(128, 128, 128, 0.14);
+  color: inherit;
+  font-size: 0.85em;
+  line-height: 1.45;
+  text-decoration: none;
+  opacity: 0.9;
+}
+.slick-gh-helper-badge:hover {
+  opacity: 1;
+}
+.slick-gh-helper-badge--merged {
+  border-color: rgba(46, 160, 67, 0.65);
+  background: rgba(46, 160, 67, 0.18);
+}
+`;
+function displayLabel(pr) {
+  return `${pr.owner}/${pr.repo}#${pr.number}`;
+}
+var LookupCancelled = class extends Error {
+};
+function readRepoAccess(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const record = value;
+  if (record.account !== null && typeof record.account !== "string") return null;
+  if (typeof record.checkedAt !== "number" || !Number.isFinite(record.checkedAt)) return null;
+  return { account: record.account, checkedAt: record.checkedAt };
+}
+var GhHelper = class extends import_slick.SlickPlugin {
+  static id = id;
+  static pluginName = pluginName;
+  static description = description;
+  static defaultEnabled = defaultEnabled;
+  static settings = settings;
+  static requiredAPIs = [];
+  hosts = DEFAULT_HOSTS;
+  pending = /* @__PURE__ */ new Set();
+  statuses = new this.api.Store({});
+  prCache = this.api.Cache(
+    "pr-status",
+    (status) => {
+      if (!status) return SKIP_TTL_MS;
+      if (status.merged) return MERGED_TTL_MS;
+      const minutes = Number(this.config.statusCacheMinutes);
+      const ttlMinutes = Number.isFinite(minutes) && minutes > 0 ? minutes : 5;
+      return ttlMinutes * 6e4;
+    },
+    1e3
+  );
+  request = async (url, init) => {
+    try {
+      return await this.api.fetch(url, init);
+    } catch (error) {
+      if (typeof globalThis.fetch !== "function") throw error;
+      const response = await globalThis.fetch(url, init);
+      return { status: response.status, body: await response.text() };
+    }
+  };
+  Badges = (props) => {
+    const statuses = this.statuses.use();
+    const key = props.prs.map((pr) => pr.key).join("\n");
+    React.useEffect(() => {
+      for (const pr of props.prs) void this.lookup(pr);
+    }, [key]);
+    const items = [];
+    for (const pr of props.prs) {
+      const status = statuses[pr.key];
+      if (status) items.push({ pr, status });
+    }
+    if (!items.length) return null;
+    return React.createElement(
+      "span",
+      { className: "slick-gh-helper-badges" },
+      items.map(
+        ({ pr, status }) => React.createElement(
+          "a",
+          {
+            key: pr.key,
+            className: `slick-gh-helper-badge${status.merged ? " slick-gh-helper-badge--merged" : ""}`,
+            href: pr.url,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            title: `${displayLabel(pr)} \u2014 ${status.state}, ${status.approvals} approval${status.approvals === 1 ? "" : "s"}`
+          },
+          `${displayLabel(pr)} \xB7 ${formatPrStatus(status)}`
+        )
+      )
+    );
+  };
+  start() {
+    this.hosts = parseHosts(this.config.hosts);
+    this.api.setStyle(STYLE, "badges");
+    this.patchRows("MessageText");
+    this.patchRows("Blocks");
+  }
+  stop() {
+    this.pending.clear();
+  }
+  patchRows(name) {
+    this.api.patchComponent(name, (Original) => (props) => {
+      const message = props.msg ?? props.message;
+      const hasBlocks = Array.isArray(message?.blocks) && message.blocks.length > 0;
+      if (name === "Blocks" !== hasBlocks) return React.createElement(Original, props);
+      const prs = message ? collectPrRefs(message, this.hosts) : [];
+      if (!prs.length) return React.createElement(Original, props);
+      return React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(Original, props),
+        React.createElement(this.Badges, { prs })
+      );
+    });
+  }
+  backendKey() {
+    return this.config.mode === "bridge" ? "bridge" : `api:${authMode(this.config.token)}`;
+  }
+  async lookup(pr) {
+    if (!this.api.isActive()) return;
+    if (this.statuses.get()[pr.key] || this.pending.has(pr.key)) return;
+    this.pending.add(pr.key);
+    try {
+      const cacheKey = `${pr.key}|${this.backendKey()}`;
+      const status = await this.prCache.get(cacheKey, () => this.fetchStatus(pr));
+      if (!this.api.isActive() || !status) return;
+      this.statuses.update(
+        (current) => current[pr.key] ? current : { ...current, [pr.key]: status }
+      );
+    } catch (error) {
+      if (error instanceof LookupCancelled) return;
+      this.log(`PR lookup failed for ${pr.url}:`, error instanceof Error ? error.message : error);
+    } finally {
+      this.pending.delete(pr.key);
+    }
+  }
+  async fetchStatus(pr) {
+    const result = this.config.mode === "bridge" ? await this.fetchBridgeStatus(pr) : await fetchPrStatus(this.request, pr, this.config.token);
+    if (!this.api.isActive()) throw new LookupCancelled("Plugin became inactive.");
+    if (result.kind === "ok") return result.status;
+    if (result.kind === "skip") return null;
+    throw new Error(result.message);
+  }
+  async fetchBridgeStatus(pr) {
+    const storageKey = `repo-account:${pr.repoKey}`;
+    const saved = readRepoAccess(await this.api.storage.get(storageKey, null));
+    if (!this.api.isActive()) throw new LookupCancelled("Plugin became inactive.");
+    if (saved && saved.account === null && Date.now() - saved.checkedAt < SKIP_TTL_MS) {
+      return { kind: "skip" };
+    }
+    const result = await lookupPr(this.request, this.config.bridgeUrl, {
+      host: pr.host,
+      owner: pr.owner,
+      repo: pr.repo,
+      number: pr.number,
+      account: saved?.account ?? void 0
+    });
+    if (!this.api.isActive()) throw new LookupCancelled("Plugin became inactive.");
+    if (result.kind === "ok") {
+      await this.api.storage.set(storageKey, {
+        account: result.account,
+        checkedAt: Date.now()
+      });
+      return { kind: "ok", status: result.status };
+    }
+    if (result.kind === "no-access") {
+      await this.api.storage.set(storageKey, {
+        account: null,
+        checkedAt: Date.now()
+      });
+      return { kind: "skip" };
+    }
+    return { kind: "error", message: result.message };
+  }
+};
+
+return module.exports.default;
+});
+
+//# sourceURL=slick:///plugins/GhHelper.js

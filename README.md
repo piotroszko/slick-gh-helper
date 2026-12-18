@@ -1,0 +1,117 @@
+# Slick GitHub PR Helper
+
+Slick plugin that annotates GitHub pull request links in Slack messages with the current approval count, or `merged` once the PR is merged. It supports two fetching modes, selectable in plugin settings:
+
+1. **GitHub REST API (default, no CLI):** requests go straight to the GitHub REST API from Slick. Works for public repos anonymously; an optional token enables private repos and higher rate limits.
+2. **Local gh CLI bridge:** a small always-on Rust helper on `127.0.0.1:47821` calls the locally installed `gh` CLI, trying every account configured in `gh` and using each account's token without switching the active account.
+
+## Install the plugin in Slick
+
+Open **Slick Settings > Install plugins** and paste this URL:
+
+```
+https://github.com/piotroszko/slick-gh-helper/blob/main/dist/GhHelper.js
+```
+
+Slick downloads the built single-file plugin and keeps updating it from that URL. Then enable **GitHub PR Helper** in **Slick Settings > Plugins**.
+
+## Fetch modes
+
+Select **Fetch mode** in plugin settings:
+
+| Mode | Requirements | Best for |
+| --- | --- | --- |
+| `GitHub REST API (no CLI)` | Optional GitHub token | Public repos, or private repos with a PAT |
+| `Local gh CLI bridge` | `gh` installed and authed; bridge running | Using existing `gh` accounts, including private repos |
+
+The REST API mode works anonymously for public repos. For private repositories or a higher rate limit (5,000 vs. 60 requests/hour), add a fine-grained or classic personal access token in **GitHub token**.
+
+### Local gh CLI bridge on macOS
+
+Install it once as a background LaunchAgent so it always runs at login:
+
+```bash
+./scripts/install-bridge-macos.sh
+```
+
+This builds the stripped Rust release binary, installs it to `~/Library/Application Support/slick-gh-helper/slick-gh-bridge`, and loads `~/Library/LaunchAgents/com.slick-gh-helper.bridge.plist` with `RunAtLoad`, `KeepAlive`, `ProcessType=Background`, `Nice=10`, and a `PATH` that includes the detected `gh` location. The idle server uses a single thread, tiny worker stacks, a 32-connection cap, and listens only on `127.0.0.1:47821`.
+
+Check it:
+
+```bash
+curl http://127.0.0.1:47821/health
+curl 'http://127.0.0.1:47821/accounts?host=github.com'
+```
+
+Uninstall:
+
+```bash
+./scripts/install-bridge-macos.sh --uninstall
+```
+
+Manual run without launchd (macOS or other platforms):
+
+```bash
+bun run build:bridge
+./bridge/target/release/slick-gh-bridge
+```
+
+Bridge endpoints are read-only and validated:
+
+- `GET /health`
+- `GET /accounts?host=github.com`
+- `POST /pr` with `{host, owner, repo, number, account?}`
+
+The bridge discovers accounts with `gh auth status --hostname <host> --json hosts`, calls `gh auth token --hostname <host> --user <login>`, and passes each token to `gh api --hostname <host> ...` via `GH_TOKEN`. It tries the cached account first, then active and remaining accounts. `gh` is invoked directly with no shell, and any `gh` command still running after 20 seconds is killed and reported as unavailable (not cached). If no account can read the PR, it returns `no-access` and the plugin skips the badge.
+
+## Behavior
+
+- Scans message `text`, `blocks`, and `attachments` for PR URLs on configured hosts (`github.com` by default).
+- Shows a compact badge after the message: `owner/repo#123 · 2 approvals`, `owner/repo#123 · 1 approval`, or `owner/repo#123 · merged`.
+- REST mode uses:
+  - `GET /repos/{owner}/{repo}/pulls/{number}` for state and merged status.
+  - `GET /repos/{owner}/{repo}/pulls/{number}/reviews?per_page=100` (paginated) for approvals.
+  - Merged PRs skip the reviews request.
+- Bridge mode gets the same status from `gh api` through the local bridge.
+- Approval counts use each reviewer's latest non-comment review state (a later `CHANGES_REQUESTED` or `DISMISSED` removes an earlier approval; duplicate approval by the same reviewer counts once).
+- If a PR is missing or inaccessible (404 / `no-access`), the plugin skips the badge and caches that skip for 10 minutes.
+- Caches are persisted through Slick's plugin storage and `Cache`:
+  - non-merged PR statuses: **PR status cache (minutes)**, default 5 minutes;
+  - merged PRs: 24 hours;
+  - skipped/404 PRs: 10 minutes;
+  - API/bridge/network failures are not cached, so the next lookup retries;
+  - anonymous/token REST entries and bridge entries use separate cache keys;
+  - in bridge mode, `repo-account:<host>/<owner>/<repo>` persists which `gh` account can read a repository; the cached account is sent as the hint and updated on fallback success; inaccessible repos are negatively cached for 10 minutes.
+- GitHub Enterprise hosts are supported: REST mode uses `/api/v3`; bridge mode passes `--hostname` to `gh`.
+
+## Settings
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| Fetch mode | `api` | `api` (GitHub REST) or `bridge` (local gh CLI) |
+| GitHub token (optional) | empty | API mode: bearer token for private repos/rate limits |
+| Local bridge URL | `http://127.0.0.1:47821` | Bridge mode: Rust bridge address |
+| PR status cache (minutes) | `5` | TTL for non-merged PR statuses |
+| GitHub hosts | `github.com` | Comma-separated hosts recognized in PR URLs |
+
+> The token is stored in Slick's plugin settings JSON. Use a fine-grained token scoped to read-only pull request access where possible.
+
+## Development
+
+```bash
+bun install
+bun run build        # rebuilds dist/GhHelper.js
+bun run build:bridge # builds bridge/target/release/slick-gh-bridge
+bun run typecheck
+bun run test         # plugin TS/Node tests + Rust bridge tests
+```
+
+Layout:
+
+- `src/plugins/GhHelper/` — plugin source, helpers, and tests
+- `bridge/` — Rust localhost bridge and its tests
+- `scripts/install-bridge-macos.sh` — launchd installer/uninstaller
+- `dist/GhHelper.js` — built single-file plugin committed for Slick's URL installer
+- `scripts/build.mjs` — esbuild wrapper matching Slick's user-plugin format
+
+The tests cover PR URL extraction, approval counting, REST API request/response handling (pagination, merged PRs, tokens, 404s, enterprise hosts, errors), bridge client handling, persistent REST/bridge caches, account hints and negative account caching, renderer message patches, Rust bridge request validation/account fallback/APPROVAL semantics/HTTP routing, and cancellation handling, all without requiring Slack, a real `gh` install, or network access.

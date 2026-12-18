@@ -1,0 +1,198 @@
+export type PrStatusState = 'open' | 'closed' | 'merged';
+
+export type PrStatus = {
+  state: PrStatusState;
+  merged: boolean;
+  approvals: number;
+};
+
+export type PrRef = {
+  url: string;
+  host: string;
+  owner: string;
+  repo: string;
+  number: number;
+  key: string;
+  repoKey: string;
+};
+
+export type ReviewLike = {
+  state?: unknown;
+  user?: { login?: unknown } | null;
+  author?: { login?: unknown } | null;
+};
+
+export const DEFAULT_HOSTS: readonly string[] = ['github.com'];
+
+const HOST_RE = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
+const SEGMENT_RE = /^[A-Za-z0-9_.-]+$/;
+const PR_URL_RE =
+  /https?:\/\/([a-z0-9.-]+)\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)/gi;
+
+const MAX_DEPTH = 10;
+const MAX_NODES = 5000;
+const MESSAGE_FIELDS = ['text', 'pretext', 'blocks', 'attachments'] as const;
+
+export function normalizeHost(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const host = value
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '');
+  if (!host || host.length > 253 || !host.includes('.') || !HOST_RE.test(host)) return null;
+  return host;
+}
+
+export function parseHosts(value: unknown): string[] {
+  const raw = Array.isArray(value)
+    ? value
+    : typeof value === 'string'
+      ? value.split(/[\s,]+/)
+      : [];
+  const hosts: string[] = [];
+  for (const entry of raw) {
+    const host = normalizeHost(entry);
+    if (host && !hosts.includes(host)) hosts.push(host);
+  }
+  return hosts.length ? hosts : [...DEFAULT_HOSTS];
+}
+
+function makeRef(
+  hostRaw: string,
+  owner: string,
+  repo: string,
+  numberRaw: string,
+  hosts: readonly string[],
+): PrRef | null {
+  const host = normalizeHost(hostRaw);
+  if (!host || !hosts.includes(host)) return null;
+  if (!SEGMENT_RE.test(owner) || !SEGMENT_RE.test(repo)) return null;
+  if (owner === '.' || owner === '..' || repo === '.' || repo === '..') return null;
+  const number = Number(numberRaw);
+  if (!Number.isSafeInteger(number) || number <= 0) return null;
+
+  const ownerKey = owner.toLowerCase();
+  const repoKeyPart = repo.toLowerCase();
+  return {
+    url: `https://${host}/${owner}/${repo}/pull/${number}`,
+    host,
+    owner,
+    repo,
+    number,
+    key: `${host}/${ownerKey}/${repoKeyPart}#${number}`,
+    repoKey: `${host}/${ownerKey}/${repoKeyPart}`,
+  };
+}
+
+export function parsePrUrl(raw: string, hosts: readonly string[] = DEFAULT_HOSTS): PrRef | null {
+  const match =
+    /^https?:\/\/([a-z0-9.-]+)\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)(?:[/?#]\S*)?$/i.exec(
+      raw.trim(),
+    );
+  if (!match) return null;
+  return makeRef(match[1]!, match[2]!, match[3]!, match[4]!, hosts);
+}
+
+export function extractPrRefsFromText(
+  text: string,
+  hosts: readonly string[] = DEFAULT_HOSTS,
+): PrRef[] {
+  const refs: PrRef[] = [];
+  const seen = new Set<string>();
+  PR_URL_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = PR_URL_RE.exec(text))) {
+    const ref = makeRef(match[1]!, match[2]!, match[3]!, match[4]!, hosts);
+    if (ref && !seen.has(ref.key)) {
+      seen.add(ref.key);
+      refs.push(ref);
+    }
+  }
+  return refs;
+}
+
+export function collectPrRefs(message: unknown, hosts: readonly string[] = DEFAULT_HOSTS): PrRef[] {
+  const refs: PrRef[] = [];
+  const seen = new Set<string>();
+  const visited = new WeakSet<object>();
+  let nodes = 0;
+
+  const addText = (text: string) => {
+    for (const ref of extractPrRefsFromText(text, hosts)) {
+      if (seen.has(ref.key)) continue;
+      seen.add(ref.key);
+      refs.push(ref);
+    }
+  };
+
+  const visit = (value: unknown, depth: number) => {
+    if (depth > MAX_DEPTH || nodes >= MAX_NODES) return;
+    nodes++;
+    if (typeof value === 'string') {
+      addText(value);
+      return;
+    }
+    if (!value || typeof value !== 'object') return;
+    if (visited.has(value)) return;
+    visited.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, depth + 1);
+      return;
+    }
+    for (const nested of Object.values(value)) {
+      if (typeof nested === 'string' || (nested && typeof nested === 'object')) {
+        visit(nested, depth + 1);
+      }
+    }
+  };
+
+  if (typeof message === 'string') {
+    visit(message, 0);
+  } else if (message && typeof message === 'object') {
+    for (const field of MESSAGE_FIELDS) {
+      visit((message as Record<string, unknown>)[field], 0);
+    }
+  }
+  return refs;
+}
+
+function reviewLogin(review: Record<string, unknown>): string | null {
+  const user = review.user;
+  if (typeof user === 'object' && user !== null && 'login' in user && typeof user.login === 'string') {
+    return user.login;
+  }
+  const author = review.author;
+  if (
+    typeof author === 'object' &&
+    author !== null &&
+    'login' in author &&
+    typeof author.login === 'string'
+  ) {
+    return author.login;
+  }
+  return null;
+}
+
+export function countApprovals(reviews: readonly unknown[]): number {
+  const latest = new Map<string, boolean>();
+  for (const review of reviews) {
+    if (!review || typeof review !== 'object' || Array.isArray(review)) continue;
+    const login = reviewLogin(review as Record<string, unknown>);
+    if (!login) continue;
+    const state =
+      'state' in review && typeof review.state === 'string' ? review.state.toUpperCase() : '';
+    if (state === 'APPROVED') latest.set(login.toLowerCase(), true);
+    else if (state === 'CHANGES_REQUESTED' || state === 'DISMISSED') latest.set(login.toLowerCase(), false);
+  }
+  let approvals = 0;
+  for (const approved of latest.values()) {
+    if (approved) approvals++;
+  }
+  return approvals;
+}
+
+export function formatPrStatus(status: PrStatus): string {
+  if (status.merged) return 'merged';
+  return `${status.approvals} ${status.approvals === 1 ? 'approval' : 'approvals'}`;
+}

@@ -1,0 +1,18 @@
+{
+  "name": "slick-gh-helper",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:bridge": "cargo build --release --manifest-path bridge/Cargo.toml",
+    "test": "node --experimental-strip-types --test src/plugins/GhHelper/*.test.ts && cargo test --quiet --manifest-path bridge/Cargo.toml",
+    "test:plugin": "node --experimental-strip-types --test src/plugins/GhHelper/*.test.ts",
+    "test:bridge": "cargo test --quiet --manifest-path bridge/Cargo.toml",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.0"
+  }
+}
