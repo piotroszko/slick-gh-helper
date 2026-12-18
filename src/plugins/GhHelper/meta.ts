@@ -40,6 +40,13 @@ export const settings = {
     min: 1,
     max: 1440,
   },
+  branchThresholds: {
+    type: 'text',
+    label: 'Green-review branch thresholds',
+    description:
+      'Comma-separated branches and optional approval counts, e.g. "qa, staging, release=3". Bare branches need 1 approval; unlisted branches need 2.',
+    default: 'qa, staging',
+  },
   hosts: {
     type: 'text',
     label: 'GitHub hosts',

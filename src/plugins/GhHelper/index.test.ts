@@ -740,6 +740,96 @@ test('leaves a single approval with the neutral badge style', async () => {
   assert.equal(badge.props.className, 'slick-gh-helper-badge');
 });
 
+test('colors green by target-branch approval thresholds', async () => {
+  const pulls: Record<number, { branch: string; reviews: unknown[] }> = {
+    90: { branch: 'qa', reviews: [{ user: { login: 'alice' }, state: 'APPROVED' }] },
+    91: { branch: 'staging', reviews: [{ user: { login: 'alice' }, state: 'APPROVED' }] },
+    92: { branch: 'development', reviews: [{ user: { login: 'alice' }, state: 'APPROVED' }] },
+    93: {
+      branch: 'production',
+      reviews: [
+        { user: { login: 'alice' }, state: 'APPROVED' },
+        { user: { login: 'bob' }, state: 'APPROVED' },
+      ],
+    },
+  };
+  const harness = createHarness(
+    githubFetch((path) => {
+      const match = /\/pulls\/(\d+)/.exec(path);
+      assert.ok(match);
+      const item = pulls[Number(match[1])]!;
+      return path.includes('/reviews')
+        ? jsonResponse(item.reviews)
+        : jsonResponse({ state: 'open', merged: false, base: { ref: item.branch } });
+    }),
+  );
+  harness.plugin.start();
+  const msg = {
+    text: [90, 91, 92, 93]
+      .map((number) => `https://github.com/acme/app/pull/${number}`)
+      .join(' '),
+  };
+  const attempt = harness.render('MessageText', { msg });
+  attempt.runEffects();
+  await settle();
+  const tree = harness.render('MessageText', { msg });
+  assert.deepEqual(
+    findBadges(tree.badges).map((badge) => badge.props.className),
+    [
+      'slick-gh-helper-badge slick-gh-helper-badge--green',
+      'slick-gh-helper-badge slick-gh-helper-badge--green',
+      'slick-gh-helper-badge',
+      'slick-gh-helper-badge slick-gh-helper-badge--green',
+    ],
+  );
+});
+
+test('custom branch thresholds replace the default threshold list', async () => {
+  const pulls: Record<number, { branch: string; approvals: number }> = {
+    94: { branch: 'release', approvals: 2 },
+    95: { branch: 'release', approvals: 3 },
+    96: { branch: 'main', approvals: 1 },
+    97: { branch: 'qa', approvals: 1 },
+  };
+  const harness = createHarness(
+    githubFetch((path) => {
+      const match = /\/pulls\/(\d+)/.exec(path);
+      assert.ok(match);
+      const item = pulls[Number(match[1])]!;
+      if (path.includes('/reviews')) {
+        return jsonResponse(
+          Array.from({ length: item.approvals }, (_, index) => ({
+            user: { login: `user${index}` },
+            state: 'APPROVED',
+          })),
+        );
+      }
+      return jsonResponse({ state: 'open', merged: false, base: { ref: item.branch } });
+    }),
+    new Map(),
+    { branchThresholds: 'qa, release=3' },
+  );
+  harness.plugin.start();
+  const msg = {
+    text: [94, 95, 96, 97]
+      .map((number) => `https://github.com/acme/app/pull/${number}`)
+      .join(' '),
+  };
+  const attempt = harness.render('MessageText', { msg });
+  attempt.runEffects();
+  await settle();
+  const tree = harness.render('MessageText', { msg });
+  assert.deepEqual(
+    findBadges(tree.badges).map((badge) => badge.props.className),
+    [
+      'slick-gh-helper-badge',
+      'slick-gh-helper-badge slick-gh-helper-badge--green',
+      'slick-gh-helper-badge',
+      'slick-gh-helper-badge slick-gh-helper-badge--green',
+    ],
+  );
+});
+
 test('ignores messages without configured PR links and does not fetch', async () => {
   const harness = createHarness(() => jsonResponse({ state: 'open', merged: false }));
   harness.plugin.start();

@@ -40,10 +40,16 @@ function readStatus(value) {
   if (typeof value.approvals !== "number" || !Number.isInteger(value.approvals) || value.approvals < 0) {
     return null;
   }
+  let branch;
+  if (value.branch !== void 0 && value.branch !== null) {
+    if (typeof value.branch !== "string" || !value.branch.trim()) return null;
+    branch = value.branch.trim();
+  }
   return {
     state: value.state,
     merged: value.merged,
-    approvals: value.approvals
+    approvals: value.approvals,
+    ...branch ? { branch } : {}
   };
 }
 function bridgeEndpoint(baseUrl) {
@@ -96,6 +102,7 @@ async function lookupPr(fetchFn, baseUrl, request) {
 }
 
 // src/plugins/GhHelper/pr.ts
+var DEFAULT_REQUIRED_APPROVALS = 2;
 var DEFAULT_HOSTS = ["github.com"];
 var HOST_RE = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
 var SEGMENT_RE = /^[A-Za-z0-9_.-]+$/;
@@ -223,6 +230,30 @@ function formatPrStatus(status) {
   if (status.merged) return "merged";
   return `${status.approvals} ${status.approvals === 1 ? "approval" : "approvals"}`;
 }
+function parseBranchThresholds(value) {
+  const thresholds = /* @__PURE__ */ new Map();
+  if (typeof value !== "string") return thresholds;
+  for (const raw of value.split(/[,\n]+/)) {
+    const entry = raw.trim();
+    if (!entry) continue;
+    let branch = entry;
+    let count = 1;
+    const separator = entry.lastIndexOf("=");
+    if (separator !== -1) {
+      branch = entry.slice(0, separator).trim();
+      const countText = entry.slice(separator + 1).trim();
+      if (!branch || !/^\d+$/.test(countText)) continue;
+      count = Number(countText);
+      if (!Number.isSafeInteger(count) || count < 1) continue;
+    }
+    if (branch) thresholds.set(branch, count);
+  }
+  return thresholds;
+}
+function requiredApprovals(branch, thresholds) {
+  if (typeof branch !== "string") return DEFAULT_REQUIRED_APPROVALS;
+  return thresholds.get(branch.trim()) ?? DEFAULT_REQUIRED_APPROVALS;
+}
 
 // src/plugins/GhHelper/github.ts
 var STATUS_STATES2 = {
@@ -274,11 +305,18 @@ function apiErrorMessage(status, body) {
   }
   return `GitHub API returned HTTP ${status}.`;
 }
+function pullBaseBranch(pull) {
+  const base = pull.base;
+  if (typeof base !== "object" || base === null || Array.isArray(base)) return void 0;
+  const ref = base.ref;
+  return typeof ref === "string" && ref.trim() ? ref.trim() : void 0;
+}
 function summarizePull(pull, reviews) {
   const rawState = typeof pull.state === "string" ? pull.state.toUpperCase() : "";
   const merged = pull.merged === true || typeof pull.merged_at === "string" && pull.merged_at !== "" || rawState === "MERGED";
   const state = merged ? "merged" : STATUS_STATES2[rawState.toLowerCase()] ?? "open";
-  return { state, merged, approvals: countApprovals(reviews) };
+  const branch = pullBaseBranch(pull);
+  return branch ? { state, merged, approvals: countApprovals(reviews), branch } : { state, merged, approvals: countApprovals(reviews) };
 }
 async function fetchReviews(fetchFn, pr, headers) {
   const reviews = [];
@@ -372,6 +410,12 @@ var settings = {
     min: 1,
     max: 1440
   },
+  branchThresholds: {
+    type: "text",
+    label: "Green-review branch thresholds",
+    description: 'Comma-separated branches and optional approval counts, e.g. "qa, staging, release=3". Bare branches need 1 approval; unlisted branches need 2.',
+    default: "qa, staging"
+  },
   hosts: {
     type: "text",
     label: "GitHub hosts",
@@ -423,8 +467,8 @@ var STYLE = `
   background: rgba(137, 87, 229, 0.22);
 }
 `;
-function badgeClass(status) {
-  const modifier = status.merged ? "slick-gh-helper-badge--merged" : status.approvals === 0 ? "slick-gh-helper-badge--zero" : status.approvals >= 2 ? "slick-gh-helper-badge--green" : "";
+function badgeClass(status, thresholds) {
+  const modifier = status.merged ? "slick-gh-helper-badge--merged" : status.approvals === 0 ? "slick-gh-helper-badge--zero" : status.approvals >= requiredApprovals(status.branch, thresholds) ? "slick-gh-helper-badge--green" : "";
   return modifier ? `slick-gh-helper-badge ${modifier}` : "slick-gh-helper-badge";
 }
 var LookupCancelled = class extends Error {
@@ -444,6 +488,7 @@ var GhHelper = class extends import_slick.SlickPlugin {
   static settings = settings;
   static requiredAPIs = [];
   hosts = DEFAULT_HOSTS;
+  branchThresholds = parseBranchThresholds(settings.branchThresholds.default);
   pending = /* @__PURE__ */ new Set();
   statuses = new this.api.Store({});
   prCache = this.api.Cache(
@@ -488,7 +533,7 @@ var GhHelper = class extends import_slick.SlickPlugin {
           "a",
           {
             key: pr.key,
-            className: badgeClass(status),
+            className: badgeClass(status, this.branchThresholds),
             href: pr.url,
             target: "_blank",
             rel: "noopener noreferrer",
@@ -501,6 +546,9 @@ var GhHelper = class extends import_slick.SlickPlugin {
   };
   start() {
     this.hosts = parseHosts(this.config.hosts);
+    this.branchThresholds = parseBranchThresholds(
+      this.config.branchThresholds === void 0 ? settings.branchThresholds.default : this.config.branchThresholds
+    );
     this.api.setStyle(STYLE, "badges");
     this.patchRows("MessageText");
     this.patchRows("Blocks");

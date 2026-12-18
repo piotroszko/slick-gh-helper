@@ -4,7 +4,10 @@ export type PrStatus = {
   state: PrStatusState;
   merged: boolean;
   approvals: number;
+  branch?: string;
 };
+
+export const DEFAULT_REQUIRED_APPROVALS = 2;
 
 export type PrRef = {
   url: string;
@@ -195,4 +198,33 @@ export function countApprovals(reviews: readonly unknown[]): number {
 export function formatPrStatus(status: PrStatus): string {
   if (status.merged) return 'merged';
   return `${status.approvals} ${status.approvals === 1 ? 'approval' : 'approvals'}`;
+}
+
+export function parseBranchThresholds(value: unknown): Map<string, number> {
+  const thresholds = new Map<string, number>();
+  if (typeof value !== 'string') return thresholds;
+  for (const raw of value.split(/[,\n]+/)) {
+    const entry = raw.trim();
+    if (!entry) continue;
+    let branch = entry;
+    let count = 1;
+    const separator = entry.lastIndexOf('=');
+    if (separator !== -1) {
+      branch = entry.slice(0, separator).trim();
+      const countText = entry.slice(separator + 1).trim();
+      if (!branch || !/^\d+$/.test(countText)) continue;
+      count = Number(countText);
+      if (!Number.isSafeInteger(count) || count < 1) continue;
+    }
+    if (branch) thresholds.set(branch, count);
+  }
+  return thresholds;
+}
+
+export function requiredApprovals(
+  branch: unknown,
+  thresholds: ReadonlyMap<string, number>,
+): number {
+  if (typeof branch !== 'string') return DEFAULT_REQUIRED_APPROVALS;
+  return thresholds.get(branch.trim()) ?? DEFAULT_REQUIRED_APPROVALS;
 }

@@ -29,7 +29,7 @@ test('lookupPr posts the request and parses a successful status', async () => {
       body: JSON.stringify({
         ok: true,
         account: 'alice',
-        status: { state: 'open', merged: false, approvals: 2 },
+        status: { state: 'open', merged: false, approvals: 2, branch: 'qa' },
       }),
     }),
   );
@@ -37,7 +37,7 @@ test('lookupPr posts the request and parses a successful status', async () => {
   assert.deepEqual(result, {
     kind: 'ok',
     account: 'alice',
-    status: { state: 'open', merged: false, approvals: 2 },
+    status: { state: 'open', merged: false, approvals: 2, branch: 'qa' },
   });
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.url, 'http://127.0.0.1:47821/pr');
@@ -99,6 +99,24 @@ test('lookupPr treats network errors, invalid JSON, and malformed statuses as un
       'unavailable',
     );
   }
+});
+
+test('lookupPr accepts statuses without a branch from older bridges', async () => {
+  const { fetchFn } = fakeFetch(() =>
+    Promise.resolve({
+      status: 200,
+      body: JSON.stringify({
+        ok: true,
+        account: 'alice',
+        status: { state: 'open', merged: false, approvals: 1 },
+      }),
+    }),
+  );
+  assert.deepEqual(await lookupPr(fetchFn, 'http://127.0.0.1:47821', request), {
+    kind: 'ok',
+    account: 'alice',
+    status: { state: 'open', merged: false, approvals: 1 },
+  });
 });
 
 test('lookupPr rejects invalid bridge URLs without calling fetch', async () => {

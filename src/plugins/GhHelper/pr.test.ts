@@ -5,8 +5,10 @@ import {
   countApprovals,
   extractPrRefsFromText,
   formatPrStatus,
+  parseBranchThresholds,
   parseHosts,
   parsePrUrl,
+  requiredApprovals,
   type ReviewLike,
 } from './pr.ts';
 
@@ -129,4 +131,28 @@ test('formatPrStatus prefers merged over approval counts', () => {
   assert.equal(formatPrStatus({ state: 'open', merged: false, approvals: 0 }), '0 approvals');
   assert.equal(formatPrStatus({ state: 'open', merged: false, approvals: 1 }), '1 approval');
   assert.equal(formatPrStatus({ state: 'closed', merged: false, approvals: 2 }), '2 approvals');
+});
+
+test('parseBranchThresholds parses branches and explicit counts', () => {
+  const thresholds = parseBranchThresholds(
+    'qa, staging\nrelease=3, hotfix = 4, bad=0, broken=x, =2, main=',
+  );
+  assert.equal(thresholds.get('qa'), 1);
+  assert.equal(thresholds.get('staging'), 1);
+  assert.equal(thresholds.get('release'), 3);
+  assert.equal(thresholds.get('hotfix'), 4);
+  assert.equal(thresholds.has('bad'), false);
+  assert.equal(thresholds.has('broken'), false);
+  assert.equal(thresholds.has(''), false);
+  assert.equal(thresholds.has('main'), false);
+  assert.equal(parseBranchThresholds(undefined).size, 0);
+});
+
+test('requiredApprovals defaults to 2 and uses configured branch counts', () => {
+  const thresholds = parseBranchThresholds('qa, staging, release=3');
+  assert.equal(requiredApprovals('qa', thresholds), 1);
+  assert.equal(requiredApprovals(' staging ', thresholds), 1);
+  assert.equal(requiredApprovals('release', thresholds), 3);
+  assert.equal(requiredApprovals('development', thresholds), 2);
+  assert.equal(requiredApprovals(undefined, thresholds), 2);
 });

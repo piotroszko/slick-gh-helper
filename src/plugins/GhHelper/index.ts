@@ -6,7 +6,9 @@ import {
   DEFAULT_HOSTS,
   collectPrRefs,
   formatPrStatus,
+  parseBranchThresholds,
   parseHosts,
+  requiredApprovals,
   type PrRef,
   type PrStatus,
 } from './pr.ts';
@@ -59,12 +61,12 @@ const STYLE = `
 }
 `;
 
-function badgeClass(status: PrStatus): string {
+function badgeClass(status: PrStatus, thresholds: ReadonlyMap<string, number>): string {
   const modifier = status.merged
     ? 'slick-gh-helper-badge--merged'
     : status.approvals === 0
       ? 'slick-gh-helper-badge--zero'
-      : status.approvals >= 2
+      : status.approvals >= requiredApprovals(status.branch, thresholds)
         ? 'slick-gh-helper-badge--green'
         : '';
   return modifier ? `slick-gh-helper-badge ${modifier}` : 'slick-gh-helper-badge';
@@ -89,6 +91,7 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
   static readonly requiredAPIs = [] as const;
 
   private hosts: readonly string[] = DEFAULT_HOSTS;
+  private branchThresholds = parseBranchThresholds(meta.settings.branchThresholds.default);
   private readonly pending = new Set<string>();
   private readonly statuses = new this.api.Store<Record<string, PrStatus>>({});
   private readonly prCache = this.api.Cache<PrStatus | null>(
@@ -137,7 +140,7 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
           'a',
           {
             key: pr.key,
-            className: badgeClass(status),
+            className: badgeClass(status, this.branchThresholds),
             href: pr.url,
             target: '_blank',
             rel: 'noopener noreferrer',
@@ -151,6 +154,11 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
 
   start() {
     this.hosts = parseHosts(this.config.hosts);
+    this.branchThresholds = parseBranchThresholds(
+      this.config.branchThresholds === undefined
+        ? meta.settings.branchThresholds.default
+        : this.config.branchThresholds,
+    );
     this.api.setStyle(STYLE, 'badges');
     this.patchRows('MessageText');
     this.patchRows('Blocks');

@@ -94,7 +94,8 @@ That builds a universal macOS binary with the version embedded, uploads it as a 
 
 - Scans message `text`, `blocks`, and `attachments` for PR URLs on configured hosts (`github.com` by default).
 - Shows a compact badge after the message using only the repo name: `app - 2 approvals`, `app - 1 approval`, `app - 0 approvals`, or `app - merged` (no owner/org or PR number).
-- Badge colors: `0 approvals` grayish, `1 approval` neutral, `2+ approvals` green, `merged` purple. Hover tooltip also uses repo name only.
+- Badge colors: `0 approvals` grayish, `merged` purple, green once approvals reach the target branch threshold, otherwise neutral. By default branches `qa` and `staging` turn green at 1 approval; all other branches need 2. Hover tooltip also uses repo name only.
+- Target-branch thresholds are configurable, e.g. `qa, staging, release=3` (bare branch names mean 1 approval; unlisted branches need 2).
 - REST mode uses:
   - `GET /repos/{owner}/{repo}/pulls/{number}` for state and merged status.
   - `GET /repos/{owner}/{repo}/pulls/{number}/reviews?per_page=100` (paginated) for approvals.
@@ -120,6 +121,7 @@ That builds a universal macOS binary with the version embedded, uploads it as a 
 | GitHub token (optional) | empty | API mode: bearer token for private repos/rate limits |
 | Local bridge URL | `http://127.0.0.1:47821` | Bridge mode: Rust bridge address |
 | PR status cache (minutes) | `5` | REST mode: TTL for non-merged PR statuses (bridge mode uses 2 minutes) |
+| Green-review branch thresholds | `qa, staging` | Branches that need fewer approvals for green (optional `branch=count`; unlisted branches need 2) |
 | GitHub hosts | `github.com` | Comma-separated hosts recognized in PR URLs |
 
 > The token is stored in Slick's plugin settings JSON. Use a fine-grained token scoped to read-only pull request access where possible.

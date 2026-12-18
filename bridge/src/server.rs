@@ -170,18 +170,24 @@ fn route(state: &BridgeState, method: &str, path: &str, query: &str, body: &[u8]
             }
         };
         match query_pr_with_accounts(&request, &accounts, state.runner.as_ref()) {
-            PrOutcome::Ok { account, status } => (
-                200,
-                json!({
-                    "ok": true,
-                    "account": account,
-                    "status": {
-                        "state": status.state,
-                        "merged": status.merged,
-                        "approvals": status.approvals
-                    }
-                }),
-            ),
+            PrOutcome::Ok { account, status } => {
+                let mut status_json = json!({
+                    "state": status.state,
+                    "merged": status.merged,
+                    "approvals": status.approvals
+                });
+                if let Some(branch) = status.branch {
+                    status_json["branch"] = json!(branch);
+                }
+                (
+                    200,
+                    json!({
+                        "ok": true,
+                        "account": account,
+                        "status": status_json
+                    }),
+                )
+            }
             PrOutcome::NoAccess => (200, json!({"ok": false, "reason": "no-access"})),
             PrOutcome::Unavailable { message } => (
                 502,
@@ -304,7 +310,10 @@ mod tests {
                         json!([{"user": {"login": "alice"}, "state": "APPROVED"}]).to_string()
                     );
                 }
-                return out(json!({"state": "open", "merged": false}).to_string());
+                return out(
+                    json!({"state": "open", "merged": false, "base": {"ref": "staging"}})
+                        .to_string(),
+                );
             }
             failed("gh: Not Found (HTTP 404)")
         }));
@@ -331,6 +340,7 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(pr_payload["account"], "bob");
         assert_eq!(pr_payload["status"]["approvals"], 1);
+        assert_eq!(pr_payload["status"]["branch"], "staging");
         let (status, bad_payload) = route(
             &state,
             "POST",
