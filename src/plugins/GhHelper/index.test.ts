@@ -327,13 +327,16 @@ test('renders approval and merged badges and reuses the persistent status cache'
   const badges = findBadges(firstTree.badges);
   assert.equal(badges.length, 1);
   assert.equal(badges[0]!.props.href, 'https://github.com/acme/app/pull/12');
-  assert.match(String(badges[0]!.children[0]), /acme\/app#12 · 2 approvals/);
+  assert.match(String(badges[0]!.children[0]), /app - 2 approvals/);
+  assert.equal(badges[0]!.props.className, 'slick-gh-helper-badge --green');
   assert.equal(harness.fetchCalls.length, 2);
   assert.equal(
     (harness.fetchCalls[0]!.init?.headers as Record<string, string>).authorization,
     undefined,
   );
-  assert.ok(storage.has('cache:pr-status:github.com/acme/app#12|api:anon'));
+  const apiEntry = storage.get('cache:pr-status:github.com/acme/app#12|api:anon');
+  const apiTtl = Number(storedField(apiEntry, 'expires')) - Date.now();
+  assert.ok(apiTtl > 280_000 && apiTtl <= 300_000, `expected ~5min API TTL, got ${apiTtl}`);
 
   const second = harness.render('Blocks', {
     msg: {
@@ -348,7 +351,8 @@ test('renders approval and merged badges and reuses the persistent status cache'
     },
   });
   const mergedBadge = findBadges(secondTree.badges)[0]!;
-  assert.match(String(mergedBadge.children[0]), /acme\/app#13 · merged/);
+  assert.match(String(mergedBadge.children[0]), /app - merged/);
+  assert.equal(mergedBadge.props.className, 'slick-gh-helper-badge --merged');
   assert.equal(harness.fetchCalls.length, 3);
 
   // A new plugin instance reuses the persisted cache without hitting GitHub again.
@@ -367,7 +371,7 @@ test('renders approval and merged badges and reuses the persistent status cache'
   const cachedTree = restarted.render('MessageText', {
     msg: { text: 'https://github.com/acme/app/pull/12' },
   });
-  assert.match(String(findBadges(cachedTree.badges)[0]!.children[0]), /2 approvals/);
+  assert.match(String(findBadges(cachedTree.badges)[0]!.children[0]), /app - 2 approvals/);
   assert.equal(restarted.fetchCalls.length, 0);
 });
 
@@ -459,6 +463,13 @@ test('bridge mode uses repo-account cache, falls back across accounts, and persi
     assert.equal(new URL(url).pathname, '/pr');
     const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
     requests.push(body);
+    if (body.number === 41) {
+      return jsonResponse({
+        ok: true,
+        account: 'bob',
+        status: { state: 'open', merged: false, approvals: 1 },
+      });
+    }
     if (body.account === 'bob') {
       return jsonResponse({
         ok: true,
@@ -483,7 +494,7 @@ test('bridge mode uses repo-account cache, falls back across accounts, and persi
   const tree = harness.render('MessageText', {
     msg: { text: 'https://github.com/acme/app/pull/40' },
   });
-  assert.match(String(findBadges(tree.badges)[0]!.children[0]), /merged/);
+  assert.match(String(findBadges(tree.badges)[0]!.children[0]), /app - merged/);
   assert.equal(requests.length, 1);
   assert.equal(requests[0]!.account, undefined);
   assert.deepEqual(storedField(storage.get('repo-account:github.com/acme/app'), 'account'), 'alice');
@@ -499,6 +510,9 @@ test('bridge mode uses repo-account cache, falls back across accounts, and persi
   await settle();
   assert.equal(requests.length, 2);
   assert.equal(requests[1]!.account, 'alice');
+  const bridgeEntry = storage.get('cache:pr-status:github.com/acme/app#41|bridge');
+  const bridgeTtl = Number(storedField(bridgeEntry, 'expires')) - Date.now();
+  assert.ok(bridgeTtl > 110_000 && bridgeTtl <= 120_000, `expected ~2min bridge TTL, got ${bridgeTtl}`);
 });
 
 test('bridge mode skips and negatively caches repos with no accessible account', async () => {
@@ -570,7 +584,8 @@ test('bridge mode does not cache bridge outages and recovers when the bridge ret
   const tree = online.render('MessageText', {
     msg: { text: 'https://github.com/acme/app/pull/50' },
   });
-  assert.match(String(findBadges(tree.badges)[0]!.children[0]), /3 approvals/);
+  assert.match(String(findBadges(tree.badges)[0]!.children[0]), /app - 3 approvals/);
+  assert.equal(findBadges(tree.badges)[0]!.props.className, 'slick-gh-helper-badge --green');
 });
 
 test('does not cache a cancellation when the plugin becomes inactive mid-request', async () => {
@@ -609,6 +624,24 @@ test('does not cache a cancellation when the plugin becomes inactive mid-request
     msg: { text: 'https://github.com/acme/app/pull/60' },
   });
   assert.match(String(findBadges(tree.badges)[0]!.children[0]), /0 approvals/);
+});
+
+test('leaves a single approval with the neutral badge style', async () => {
+  const harness = createHarness(
+    pullHandler({ state: 'open', merged: false }, [{ user: { login: 'alice' }, state: 'APPROVED' }]),
+  );
+  harness.plugin.start();
+  const attempt = harness.render('MessageText', {
+    msg: { text: 'https://github.com/acme/app/pull/70' },
+  });
+  attempt.runEffects();
+  await settle();
+  const tree = harness.render('MessageText', {
+    msg: { text: 'https://github.com/acme/app/pull/70' },
+  });
+  const badge = findBadges(tree.badges)[0]!;
+  assert.match(String(badge.children[0]), /app - 1 approval$/);
+  assert.equal(badge.props.className, 'slick-gh-helper-badge');
 });
 
 test('ignores messages without configured PR links and does not fetch', async () => {

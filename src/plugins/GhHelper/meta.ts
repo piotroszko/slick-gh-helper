@@ -35,7 +35,7 @@ export const settings = {
   statusCacheMinutes: {
     type: 'number',
     label: 'PR status cache (minutes)',
-    description: 'How long to reuse a non-merged PR status before asking again.',
+    description: 'REST mode only: how long to reuse a non-merged PR status. Bridge mode uses 2 minutes.',
     default: 5,
     min: 1,
     max: 1440,

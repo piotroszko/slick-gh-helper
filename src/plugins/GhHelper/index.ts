@@ -16,6 +16,7 @@ type RowProps = { msg?: SlackMessage; message?: SlackMessage; channelId?: string
 type RepoAccess = { account: string | null; checkedAt: number };
 
 const SKIP_TTL_MS = 10 * 60 * 1000;
+const BRIDGE_STATUS_TTL_MS = 2 * 60 * 1000;
 const MERGED_TTL_MS = 24 * 60 * 60 * 1000;
 
 const STYLE = `
@@ -42,14 +43,30 @@ const STYLE = `
 .slick-gh-helper-badge:hover {
   opacity: 1;
 }
-.slick-gh-helper-badge--merged {
+.slick-gh-helper-badge--zero {
+  border-color: rgba(128, 128, 128, 0.4);
+  background: rgba(128, 128, 128, 0.12);
+  opacity: 0.7;
+}
+.slick-gh-helper-badge--green {
   border-color: rgba(46, 160, 67, 0.65);
-  background: rgba(46, 160, 67, 0.18);
+  background: rgba(46, 160, 67, 0.2);
+}
+.slick-gh-helper-badge--merged {
+  border-color: rgba(137, 87, 229, 0.7);
+  background: rgba(137, 87, 229, 0.22);
 }
 `;
 
-function displayLabel(pr: PrRef): string {
-  return `${pr.owner}/${pr.repo}#${pr.number}`;
+function badgeClass(status: PrStatus): string {
+  const modifier = status.merged
+    ? '--merged'
+    : status.approvals === 0
+      ? '--zero'
+      : status.approvals >= 2
+        ? '--green'
+        : '';
+  return modifier ? `slick-gh-helper-badge ${modifier}` : 'slick-gh-helper-badge';
 }
 
 class LookupCancelled extends Error {}
@@ -78,6 +95,7 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
     (status) => {
       if (!status) return SKIP_TTL_MS;
       if (status.merged) return MERGED_TTL_MS;
+      if (this.config.mode === 'bridge') return BRIDGE_STATUS_TTL_MS;
       const minutes = Number(this.config.statusCacheMinutes);
       const ttlMinutes = Number.isFinite(minutes) && minutes > 0 ? minutes : 5;
       return ttlMinutes * 60_000;
@@ -117,13 +135,13 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
           'a',
           {
             key: pr.key,
-            className: `slick-gh-helper-badge${status.merged ? ' slick-gh-helper-badge--merged' : ''}`,
+            className: badgeClass(status),
             href: pr.url,
             target: '_blank',
             rel: 'noopener noreferrer',
-            title: `${displayLabel(pr)} — ${status.state}, ${status.approvals} approval${status.approvals === 1 ? '' : 's'}`,
+            title: `${pr.repo} — ${status.state}, ${status.approvals} approval${status.approvals === 1 ? '' : 's'}`,
           },
-          `${displayLabel(pr)} · ${formatPrStatus(status)}`,
+          `${pr.repo} - ${formatPrStatus(status)}`,
         ),
       ),
     );

@@ -367,7 +367,7 @@ var settings = {
   statusCacheMinutes: {
     type: "number",
     label: "PR status cache (minutes)",
-    description: "How long to reuse a non-merged PR status before asking again.",
+    description: "REST mode only: how long to reuse a non-merged PR status. Bridge mode uses 2 minutes.",
     default: 5,
     min: 1,
     max: 1440
@@ -382,6 +382,7 @@ var settings = {
 
 // src/plugins/GhHelper/index.ts
 var SKIP_TTL_MS = 10 * 60 * 1e3;
+var BRIDGE_STATUS_TTL_MS = 2 * 60 * 1e3;
 var MERGED_TTL_MS = 24 * 60 * 60 * 1e3;
 var STYLE = `
 .slick-gh-helper-badges {
@@ -407,13 +408,23 @@ var STYLE = `
 .slick-gh-helper-badge:hover {
   opacity: 1;
 }
-.slick-gh-helper-badge--merged {
+.slick-gh-helper-badge--zero {
+  border-color: rgba(128, 128, 128, 0.4);
+  background: rgba(128, 128, 128, 0.12);
+  opacity: 0.7;
+}
+.slick-gh-helper-badge--green {
   border-color: rgba(46, 160, 67, 0.65);
-  background: rgba(46, 160, 67, 0.18);
+  background: rgba(46, 160, 67, 0.2);
+}
+.slick-gh-helper-badge--merged {
+  border-color: rgba(137, 87, 229, 0.7);
+  background: rgba(137, 87, 229, 0.22);
 }
 `;
-function displayLabel(pr) {
-  return `${pr.owner}/${pr.repo}#${pr.number}`;
+function badgeClass(status) {
+  const modifier = status.merged ? "--merged" : status.approvals === 0 ? "--zero" : status.approvals >= 2 ? "--green" : "";
+  return modifier ? `slick-gh-helper-badge ${modifier}` : "slick-gh-helper-badge";
 }
 var LookupCancelled = class extends Error {
 };
@@ -439,6 +450,7 @@ var GhHelper = class extends import_slick.SlickPlugin {
     (status) => {
       if (!status) return SKIP_TTL_MS;
       if (status.merged) return MERGED_TTL_MS;
+      if (this.config.mode === "bridge") return BRIDGE_STATUS_TTL_MS;
       const minutes = Number(this.config.statusCacheMinutes);
       const ttlMinutes = Number.isFinite(minutes) && minutes > 0 ? minutes : 5;
       return ttlMinutes * 6e4;
@@ -474,13 +486,13 @@ var GhHelper = class extends import_slick.SlickPlugin {
           "a",
           {
             key: pr.key,
-            className: `slick-gh-helper-badge${status.merged ? " slick-gh-helper-badge--merged" : ""}`,
+            className: badgeClass(status),
             href: pr.url,
             target: "_blank",
             rel: "noopener noreferrer",
-            title: `${displayLabel(pr)} \u2014 ${status.state}, ${status.approvals} approval${status.approvals === 1 ? "" : "s"}`
+            title: `${pr.repo} \u2014 ${status.state}, ${status.approvals} approval${status.approvals === 1 ? "" : "s"}`
           },
-          `${displayLabel(pr)} \xB7 ${formatPrStatus(status)}`
+          `${pr.repo} - ${formatPrStatus(status)}`
         )
       )
     );

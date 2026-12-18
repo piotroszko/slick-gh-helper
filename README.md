@@ -93,7 +93,8 @@ That builds a universal macOS binary with the version embedded, uploads it as a 
 ## Behavior
 
 - Scans message `text`, `blocks`, and `attachments` for PR URLs on configured hosts (`github.com` by default).
-- Shows a compact badge after the message: `owner/repo#123 · 2 approvals`, `owner/repo#123 · 1 approval`, or `owner/repo#123 · merged`.
+- Shows a compact badge after the message using only the repo name: `app - 2 approvals`, `app - 1 approval`, `app - 0 approvals`, or `app - merged` (no owner/org or PR number).
+- Badge colors: `0 approvals` grayish, `1 approval` neutral, `2+ approvals` green, `merged` purple. Hover tooltip also uses repo name only.
 - REST mode uses:
   - `GET /repos/{owner}/{repo}/pulls/{number}` for state and merged status.
   - `GET /repos/{owner}/{repo}/pulls/{number}/reviews?per_page=100` (paginated) for approvals.
@@ -102,7 +103,8 @@ That builds a universal macOS binary with the version embedded, uploads it as a 
 - Approval counts use each reviewer's latest non-comment review state (a later `CHANGES_REQUESTED` or `DISMISSED` removes an earlier approval; duplicate approval by the same reviewer counts once).
 - If a PR is missing or inaccessible (404 / `no-access`), the plugin skips the badge and caches that skip for 10 minutes.
 - Caches are persisted through Slick's plugin storage and `Cache`:
-  - non-merged PR statuses: **PR status cache (minutes)**, default 5 minutes;
+  - non-merged PR statuses in REST mode: **PR status cache (minutes)**, default 5 minutes;
+  - non-merged PR statuses in bridge mode: 2 minutes;
   - merged PRs: 24 hours;
   - skipped/404 PRs: 10 minutes;
   - API/bridge/network failures are not cached, so the next lookup retries;
@@ -117,7 +119,7 @@ That builds a universal macOS binary with the version embedded, uploads it as a 
 | Fetch mode | `api` | `api` (GitHub REST) or `bridge` (local gh CLI) |
 | GitHub token (optional) | empty | API mode: bearer token for private repos/rate limits |
 | Local bridge URL | `http://127.0.0.1:47821` | Bridge mode: Rust bridge address |
-| PR status cache (minutes) | `5` | TTL for non-merged PR statuses |
+| PR status cache (minutes) | `5` | REST mode: TTL for non-merged PR statuses (bridge mode uses 2 minutes) |
 | GitHub hosts | `github.com` | Comma-separated hosts recognized in PR URLs |
 
 > The token is stored in Slick's plugin settings JSON. Use a fine-grained token scoped to read-only pull request access where possible.
