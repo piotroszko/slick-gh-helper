@@ -25,6 +25,7 @@ const STYLE = `
   flex-wrap: wrap;
   gap: 4px;
   margin-left: 6px;
+  padding-bottom: 2px;
   vertical-align: middle;
 }
 .slick-gh-helper-badge {
@@ -60,11 +61,11 @@ const STYLE = `
 
 function badgeClass(status: PrStatus): string {
   const modifier = status.merged
-    ? '--merged'
+    ? 'slick-gh-helper-badge--merged'
     : status.approvals === 0
-      ? '--zero'
+      ? 'slick-gh-helper-badge--zero'
       : status.approvals >= 2
-        ? '--green'
+        ? 'slick-gh-helper-badge--green'
         : '';
   return modifier ? `slick-gh-helper-badge ${modifier}` : 'slick-gh-helper-badge';
 }
@@ -95,10 +96,7 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
     (status) => {
       if (!status) return SKIP_TTL_MS;
       if (status.merged) return MERGED_TTL_MS;
-      if (this.config.mode === 'bridge') return BRIDGE_STATUS_TTL_MS;
-      const minutes = Number(this.config.statusCacheMinutes);
-      const ttlMinutes = Number.isFinite(minutes) && minutes > 0 ? minutes : 5;
-      return ttlMinutes * 60_000;
+      return this.refreshIntervalMs();
     },
     1000,
   );
@@ -118,6 +116,10 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
     const key = props.prs.map((pr) => pr.key).join('\n');
     React.useEffect(() => {
       for (const pr of props.prs) void this.lookup(pr);
+      const timer = setInterval(() => {
+        for (const pr of props.prs) void this.lookup(pr, true);
+      }, this.refreshIntervalMs());
+      return () => clearInterval(timer);
     }, [key]);
 
     const items: { pr: PrRef; status: PrStatus }[] = [];
@@ -178,17 +180,34 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
     return this.config.mode === 'bridge' ? 'bridge' : `api:${authMode(this.config.token)}`;
   }
 
-  private async lookup(pr: PrRef) {
+  private refreshIntervalMs(): number {
+    if (this.config.mode === 'bridge') return BRIDGE_STATUS_TTL_MS;
+    const minutes = Number(this.config.statusCacheMinutes);
+    return (Number.isFinite(minutes) && minutes > 0 ? minutes : 5) * 60_000;
+  }
+
+  private async lookup(pr: PrRef, forceRecheck = false) {
     if (!this.api.isActive()) return;
-    if (this.statuses.get()[pr.key] || this.pending.has(pr.key)) return;
+    const current = this.statuses.get()[pr.key];
+    if (forceRecheck ? !current || current.merged : current) return;
+    if (this.pending.has(pr.key)) return;
     this.pending.add(pr.key);
     try {
       const cacheKey = `${pr.key}|${this.backendKey()}`;
-      const status = await this.prCache.get(cacheKey, () => this.fetchStatus(pr));
-      if (!this.api.isActive() || !status) return;
-      this.statuses.update((current) =>
-        current[pr.key] ? current : { ...current, [pr.key]: status },
-      );
+      const status = forceRecheck
+        ? await this.fetchStatus(pr)
+        : await this.prCache.get(cacheKey, () => this.fetchStatus(pr));
+      if (!this.api.isActive()) return;
+      if (status) {
+        this.statuses.update((current) => ({ ...current, [pr.key]: status }));
+      } else if (forceRecheck) {
+        this.statuses.update((current) => {
+          if (!(pr.key in current)) return current;
+          const next = { ...current };
+          delete next[pr.key];
+          return next;
+        });
+      }
     } catch (error) {
       if (error instanceof LookupCancelled) return;
       this.log(`PR lookup failed for ${pr.url}:`, error instanceof Error ? error.message : error);

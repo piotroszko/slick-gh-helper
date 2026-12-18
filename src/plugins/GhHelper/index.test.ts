@@ -20,6 +20,28 @@ function isReactNode(value: unknown): value is ReactNode {
 
 const reactEffects: (() => void)[] = [];
 
+type FakeInterval = { callback: () => void; delay: number };
+const fakeIntervals = new Map<number, FakeInterval>();
+let nextFakeIntervalId = 1;
+const globalWithTimers = globalThis as unknown as {
+  setInterval: (callback: () => void, delay?: number) => number;
+  clearInterval: (id: number) => void;
+};
+globalWithTimers.setInterval = (callback, delay = 0) => {
+  const id = nextFakeIntervalId++;
+  fakeIntervals.set(id, { callback, delay });
+  return id;
+};
+globalWithTimers.clearInterval = (id) => {
+  fakeIntervals.delete(id);
+};
+function clearFakeIntervals() {
+  fakeIntervals.clear();
+}
+function tickFakeIntervals() {
+  for (const handler of [...fakeIntervals.values()]) handler.callback();
+}
+
 function createElement(
   type: unknown,
   props: Record<string, unknown> | null,
@@ -127,6 +149,11 @@ class PersistentTestCache<T> {
 
   private storageKey(key: string) {
     return `cache:${this.name}:${key}`;
+  }
+
+  forget(key: string) {
+    this.memory.delete(key);
+    this.storage.delete(this.storageKey(key));
   }
 
   async get(key: string, fetcher: (key: string) => Promise<T>): Promise<T> {
@@ -328,7 +355,7 @@ test('renders approval and merged badges and reuses the persistent status cache'
   assert.equal(badges.length, 1);
   assert.equal(badges[0]!.props.href, 'https://github.com/acme/app/pull/12');
   assert.match(String(badges[0]!.children[0]), /app - 2 approvals/);
-  assert.equal(badges[0]!.props.className, 'slick-gh-helper-badge --green');
+  assert.equal(badges[0]!.props.className, 'slick-gh-helper-badge slick-gh-helper-badge--green');
   assert.equal(harness.fetchCalls.length, 2);
   assert.equal(
     (harness.fetchCalls[0]!.init?.headers as Record<string, string>).authorization,
@@ -352,7 +379,7 @@ test('renders approval and merged badges and reuses the persistent status cache'
   });
   const mergedBadge = findBadges(secondTree.badges)[0]!;
   assert.match(String(mergedBadge.children[0]), /app - merged/);
-  assert.equal(mergedBadge.props.className, 'slick-gh-helper-badge --merged');
+  assert.equal(mergedBadge.props.className, 'slick-gh-helper-badge slick-gh-helper-badge--merged');
   assert.equal(harness.fetchCalls.length, 3);
 
   // A new plugin instance reuses the persisted cache without hitting GitHub again.
@@ -452,7 +479,11 @@ test('does not cache API errors, so the next lookup recovers', async () => {
   const tree = healthy.render('MessageText', {
     msg: { text: 'https://github.com/acme/app/pull/20' },
   });
-  assert.match(String(findBadges(tree.badges)[0]!.children[0]), /0 approvals/);
+  assert.match(String(findBadges(tree.badges)[0]!.children[0]), /app - 0 approvals/);
+  assert.equal(
+    findBadges(tree.badges)[0]!.props.className,
+    'slick-gh-helper-badge slick-gh-helper-badge--zero',
+  );
   assert.equal(healthy.fetchCalls.length, 2);
 });
 
@@ -513,6 +544,64 @@ test('bridge mode uses repo-account cache, falls back across accounts, and persi
   const bridgeEntry = storage.get('cache:pr-status:github.com/acme/app#41|bridge');
   const bridgeTtl = Number(storedField(bridgeEntry, 'expires')) - Date.now();
   assert.ok(bridgeTtl > 110_000 && bridgeTtl <= 120_000, `expected ~2min bridge TTL, got ${bridgeTtl}`);
+});
+
+test('bridge mode refreshes non-merged badges every 2 minutes while merged badges stay cached', async () => {
+  clearFakeIntervals();
+  const storage = new Map<string, unknown>();
+  let openFetches = 0;
+  const harness = createHarness(
+    (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { number?: number };
+      if (body.number === 80) {
+        openFetches++;
+        return jsonResponse({
+          ok: true,
+          account: 'alice',
+          status: { state: 'open', merged: false, approvals: openFetches === 1 ? 1 : 2 },
+        });
+      }
+      return jsonResponse({
+        ok: true,
+        account: 'alice',
+        status: { state: 'merged', merged: true, approvals: 0 },
+      });
+    },
+    storage,
+    { mode: 'bridge' },
+  );
+  harness.plugin.start();
+  const msg = {
+    text: 'https://github.com/acme/app/pull/80 https://github.com/acme/app/pull/81',
+  };
+  const initial = harness.render('MessageText', { msg });
+  initial.runEffects();
+  await settle();
+  const before = harness.render('MessageText', { msg });
+  const beforeBadges = findBadges(before.badges);
+  assert.equal(beforeBadges.length, 2);
+  assert.match(String(beforeBadges[0]!.children[0]), /app - 1 approval$/);
+  assert.match(String(beforeBadges[1]!.children[0]), /app - merged$/);
+  const callsBefore = harness.fetchCalls.length;
+  assert.equal(callsBefore, 2);
+  assert.deepEqual(
+    [...fakeIntervals.values()].map((handler) => handler.delay),
+    [120_000],
+  );
+
+  tickFakeIntervals();
+  await settle();
+
+  const after = harness.render('MessageText', { msg });
+  const afterBadges = findBadges(after.badges);
+  assert.match(String(afterBadges[0]!.children[0]), /app - 2 approvals$/);
+  assert.match(String(afterBadges[1]!.children[0]), /app - merged$/);
+  assert.equal(harness.fetchCalls.length, callsBefore + 1);
+  const lastBody = JSON.parse(String(harness.fetchCalls.at(-1)?.init?.body ?? '{}')) as {
+    number?: number;
+  };
+  assert.equal(lastBody.number, 80);
+  clearFakeIntervals();
 });
 
 test('bridge mode skips and negatively caches repos with no accessible account', async () => {
@@ -585,7 +674,10 @@ test('bridge mode does not cache bridge outages and recovers when the bridge ret
     msg: { text: 'https://github.com/acme/app/pull/50' },
   });
   assert.match(String(findBadges(tree.badges)[0]!.children[0]), /app - 3 approvals/);
-  assert.equal(findBadges(tree.badges)[0]!.props.className, 'slick-gh-helper-badge --green');
+  assert.equal(
+    findBadges(tree.badges)[0]!.props.className,
+    'slick-gh-helper-badge slick-gh-helper-badge--green',
+  );
 });
 
 test('does not cache a cancellation when the plugin becomes inactive mid-request', async () => {
@@ -623,7 +715,11 @@ test('does not cache a cancellation when the plugin becomes inactive mid-request
   const tree = harness.render('MessageText', {
     msg: { text: 'https://github.com/acme/app/pull/60' },
   });
-  assert.match(String(findBadges(tree.badges)[0]!.children[0]), /0 approvals/);
+  assert.match(String(findBadges(tree.badges)[0]!.children[0]), /app - 0 approvals/);
+  assert.equal(
+    findBadges(tree.badges)[0]!.props.className,
+    'slick-gh-helper-badge slick-gh-helper-badge--zero',
+  );
 });
 
 test('leaves a single approval with the neutral badge style', async () => {
