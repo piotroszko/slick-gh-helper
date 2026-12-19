@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Badge design 01 — Approval Meter Pill</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 32px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: #eef0f3;
+    color: #1d1c1d;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: #616061; font-size: 13px; margin: 0 0 20px; }
+  .features { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 20px; }
+  .feature { font-size: 12px; padding: 3px 9px; border-radius: 99px; background: #fff; border: 1px solid #d9dde3; color: #454245; }
+  .panel {
+    border-radius: 12px;
+    padding: 20px 22px;
+    margin-bottom: 18px;
+  }
+  .panel--light { background: #fff; color: #1d1c1d; --muted: #616061; --border: rgba(29,28,29,.2); --soft-bg: rgba(29,28,29,.05); --hook: #2563eb; --yellow: #9a6700; --orange: #c2410c; --red: #dc2626; --green: #2f855a; --purple: #7c3aed; }
+  .panel--dark { background: #1a1d21; color: #d1d2d3; --muted: #9ca3ab; --border: rgba(209,210,211,.22); --soft-bg: rgba(209,210,211,.07); --hook: #7cb3ff; --yellow: #e3b341; --orange: #ff9e64; --red: #ff7b72; --green: #56d364; --purple: #d2a8ff; }
+  .panel-title { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 14px; }
+  .rows { display: flex; flex-direction: column; gap: 14px; }
+  .row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+  .caption { font-size: 12px; color: var(--muted); min-width: 110px; font-variant-numeric: tabular-nums; }
+
+  /* Badge */
+  .meter-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 11px 4px 9px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--soft-bg);
+    font-size: 14px;
+    line-height: 1.2;
+    font-weight: 500;
+    white-space: nowrap;
+    box-shadow: 0 1px 0 rgba(0,0,0,.06);
+  }
+  .meter-pill--zero { opacity: 1; }
+  .meter-pill--green { border-color: color-mix(in srgb, var(--green) 55%, transparent); background: color-mix(in srgb, var(--green) 14%, transparent); }
+  .meter-pill--merged { border-color: color-mix(in srgb, var(--purple) 55%, transparent); background: color-mix(in srgb, var(--purple) 14%, transparent); }
+
+  .glyph {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    font-size: 10px;
+    line-height: 1;
+    font-weight: 700;
+    border: 1.5px solid var(--muted);
+    color: var(--muted);
+  }
+  .meter-pill--green .glyph { border-color: var(--green); color: var(--green); }
+  .meter-pill--merged .glyph { border-color: var(--purple); color: var(--purple); }
+  .meter-pill--zero .glyph { border-style: dashed; }
+
+  .body { display: inline-flex; flex-direction: column; gap: 1px; }
+  .top { display: inline-flex; align-items: center; gap: 7px; }
+  .repo { font-weight: 750; color: inherit; }
+  .status { color: var(--muted); font-weight: 450; }
+  .meter-pill--zero .status { color: inherit; font-weight: 500; opacity: .78; }
+
+  .meter { display: inline-flex; gap: 2px; margin-left: 2px; }
+  .meter i {
+    display: block;
+    width: 8px;
+    height: 4px;
+    border-radius: 1px;
+    background: color-mix(in srgb, currentColor 30%, transparent);
+  }
+  .meter i.on { background: var(--green); }
+  .meter-pill--zero .meter i { background: color-mix(in srgb, currentColor 38%, transparent); }
+  .meter-pill--zero .meter i.on { background: var(--muted); }
+  .meter--merged { display: none; }
+
+  .branches { font-size: 11px; line-height: 1.25; font-weight: 450; letter-spacing: .01em; }
+  .branch { font-weight: 550; }
+  .branch--blue { color: var(--hook); }
+  .branch--yellow { color: var(--yellow); }
+  .branch--orange { color: var(--orange); }
+  .branch--red { color: var(--red); }
+  .arrow { color: var(--muted); padding: 0 3px; }
+  .muted-branch { color: var(--muted); }
+</style>
+</head>
+<body>
+  <h1>Option 01 — Approval Meter Pill</h1>
+  <p class="sub">One rounded pill. Replaces the status dot with a state glyph and adds a tiny segmented approval meter.</p>
+  <div class="features">
+    <span class="feature">state glyph (open / ready / merged)</span>
+    <span class="feature">2-segment approval meter</span>
+    <span class="feature">target ← source branch line</span>
+    <span class="feature">branch color coding</span>
+  </div>
+
+  <section class="panel panel--light">
+    <p class="panel-title">Slack light theme</p>
+    <div class="rows">
+      <div class="row">
+        <span class="caption">0 approvals</span>
+        <span class="meter-pill meter-pill--zero">
+          <span class="glyph">○</span>
+          <span class="body">
+            <span class="top"><span class="repo">acme/app</span><span class="status">0 approvals</span><span class="meter"><i></i><i></i></span></span>
+            <span class="branches"><span class="branch branch--red">main</span><span class="arrow">←</span><span class="muted-branch">feature/checkout</span></span>
+          </span>
+        </span>
+      </div>
+      <div class="row">
+        <span class="caption">1 approval</span>
+        <span class="meter-pill">
+          <span class="glyph">○</span>
+          <span class="body">
+            <span class="top"><span class="repo">acme/app</span><span class="status">1 approval</span><span class="meter"><i class="on"></i><i></i></span></span>
+            <span class="branches"><span class="branch branch--red">main</span><span class="arrow">←</span><span class="muted-branch">feature/checkout</span></span>
+          </span>
+        </span>
+      </div>
+      <div class="row">
+        <span class="caption">2 approvals</span>
+        <span class="meter-pill meter-pill--green">
+          <span class="glyph">✓</span>
+          <span class="body">
+            <span class="top"><span class="repo">acme/app</span><span class="status">2 approvals</span><span class="meter"><i class="on"></i><i class="on"></i></span></span>
+            <span class="branches"><span class="branch branch--red">main</span><span class="arrow">←</span><span class="branch branch--blue">development</span></span>
+          </span>
+        </span>
+      </div>
+      <div class="row">
+        <span class="caption">qa threshold met</span>
+        <span class="meter-pill meter-pill--green">
+          <span class="glyph">✓</span>
+          <span class="body">
+            <span class="top"><span class="repo">acme/app</span><span class="status">1 approval</span><span class="meter"><i class="on"></i><i></i></span></span>
+            <span class="branches"><span class="branch branch--yellow">qa</span><span class="arrow">←</span><span class="muted-branch">feature/checkout</span></span>
+          </span>
+        </span>
+      </div>
+      <div class="row">
+        <span class="caption">merged</span>
+        <span class="meter-pill meter-pill--merged">
+          <span class="glyph">✓</span>
+          <span class="body">
+            <span class="top"><span class="repo">acme/app</span><span class="status">merged</span><span class="meter meter--merged"><i></i><i></i></span></span>
+            <span class="branches"><span class="branch branch--red">main</span><span class="arrow">←</span><span class="muted-branch">feature/old</span></span>
+          </span>
+        </span>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel panel--dark">
+    <p class="panel-title">Slack dark theme</p>
+    <div class="rows">
+      <div class="row">
+        <span class="caption">0 approvals</span>
+        <span class="meter-pill meter-pill--zero">
+          <span class="glyph">○</span>
+          <span class="body">
+            <span class="top"><span class="repo">acme/app</span><span class="status">0 approvals</span><span class="meter"><i></i><i></i></span></span>
+            <span class="branches"><span class="branch branch--red">main</span><span class="arrow">←</span><span class="muted-branch">feature/checkout</span></span>
+          </span>
+        </span>
+      </div>
+      <div class="row">
+        <span class="caption">1 approval</span>
+        <span class="meter-pill">
+          <span class="glyph">○</span>
+          <span class="body">
+            <span class="top"><span class="repo">acme/app</span><span class="status">1 approval</span><span class="meter"><i class="on"></i><i></i></span></span>
+            <span class="branches"><span class="branch branch--red">main</span><span class="arrow">←</span><span class="muted-branch">feature/checkout</span></span>
+          </span>
+        </span>
+      </div>
+      <div class="row">
+        <span class="caption">2 approvals</span>
+        <span class="meter-pill meter-pill--green">
+          <span class="glyph">✓</span>
+          <span class="body">
+            <span class="top"><span class="repo">acme/app</span><span class="status">2 approvals</span><span class="meter"><i class="on"></i><i class="on"></i></span></span>
+            <span class="branches"><span class="branch branch--red">main</span><span class="arrow">←</span><span class="branch branch--blue">development</span></span>
+          </span>
+        </span>
+      </div>
+      <div class="row">
+        <span class="caption">qa threshold met</span>
+        <span class="meter-pill meter-pill--green">
+          <span class="glyph">✓</span>
+          <span class="body">
+            <span class="top"><span class="repo">acme/app</span><span class="status">1 approval</span><span class="meter"><i class="on"></i><i></i></span></span>
+            <span class="branches"><span class="branch branch--yellow">qa</span><span class="arrow">←</span><span class="muted-branch">feature/checkout</span></span>
+          </span>
+        </span>
+      </div>
+      <div class="row">
+        <span class="caption">merged</span>
+        <span class="meter-pill meter-pill--merged">
+          <span class="glyph">✓</span>
+          <span class="body">
+            <span class="top"><span class="repo">acme/app</span><span class="status">merged</span><span class="meter meter--merged"><i></i><i></i></span></span>
+            <span class="branches"><span class="branch branch--red">main</span><span class="arrow">←</span><span class="muted-branch">feature/old</span></span>
+          </span>
+        </span>
+      </div>
+    </div>
+  </section>
+</body>
+</html>

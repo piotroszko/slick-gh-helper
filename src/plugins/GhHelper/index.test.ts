@@ -1880,8 +1880,18 @@ test('renders each configurable badge design with its distinct structure', async
       String(linkBadge.props.className).includes(`slick-gh-helper-design-${suffix}`),
     );
     const renderedText = textContent(linkBadge.props.children);
-    assert.ok(renderedText.includes('acme/app'), `${design} link should render repo`);
+    assert.ok(renderedText.includes('app'), `${design} link should render repo`);
     assert.ok(renderedText.includes('main'), `${design} link should render branch line`);
+    assert.ok(renderedText.includes('development'), `${design} link should render source branch`);
+    const markers: Record<typeof design, string[]> = {
+      approvalMeter: ['2 approvals', '✓'],
+      ledgerChip: ['READY', '#3', '2/2'],
+      miniCard: ['Ready', '#3', '2 of 2'],
+      splitTag: ['Ready', '2/2'],
+    };
+    for (const marker of markers[design]) {
+      assert.ok(renderedText.includes(marker), `${design} link should include ${marker}`);
+    }
   }
   clearFakeIntervals();
 });

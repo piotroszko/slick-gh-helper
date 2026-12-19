@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Badge design 02 — Monospace Ledger Chip</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 32px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: #eef0f3;
+    color: #1d1c1d;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: #616061; font-size: 13px; margin: 0 0 20px; }
+  .features { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 20px; }
+  .feature { font-size: 12px; padding: 3px 9px; border-radius: 99px; background: #fff; border: 1px solid #d9dde3; color: #454245; }
+  .panel {
+    border-radius: 12px;
+    padding: 20px 22px;
+    margin-bottom: 18px;
+  }
+  .panel--light { background: #fff; color: #1d1c1d; --muted: #616061; --state-text: #1d1c1d; --border: rgba(29,28,29,.25); --bg: #f8f9fa; --chip: rgba(29,28,29,.1); --hook: #2563eb; --yellow: #9a6700; --orange: #c2410c; --red: #dc2626; --green: #1f7a4d; --purple: #7c3aed; }
+  .panel--dark { background: #1a1d21; color: #d1d2d3; --muted: #9ca3ab; --state-text: #e6e9ec; --border: rgba(209,210,211,.28); --bg: #22262b; --chip: rgba(209,210,211,.14); --hook: #7cb3ff; --yellow: #e3b341; --orange: #ff9e64; --red: #ff7b72; --green: #56d364; --purple: #d2a8ff; }
+  .panel-title { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 14px; }
+  .rows { display: flex; flex-direction: column; gap: 14px; }
+  .row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+  .caption { font-size: 12px; color: var(--muted); min-width: 110px; }
+
+  /* Badge */
+  .ledger-chip {
+    display: inline-flex;
+    align-items: stretch;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--bg);
+    overflow: hidden;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+    line-height: 1.1;
+    letter-spacing: .015em;
+    white-space: nowrap;
+  }
+  .state-block {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 7px;
+    background: var(--chip);
+    color: var(--state-text);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: .07em;
+  }
+  .ledger-chip--ready .state-block { color: var(--green); background: color-mix(in srgb, var(--green) 15%, transparent); }
+  .ledger-chip--merged .state-block { color: var(--purple); background: color-mix(in srgb, var(--purple) 15%, transparent); }
+
+  .detail {
+    display: inline-flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    padding: 5px 8px;
+  }
+  .primary { display: inline-flex; align-items: baseline; gap: 5px; }
+  .repo { font-weight: 700; }
+  .num { color: var(--muted); font-weight: 500; }
+  .approvals { color: var(--muted); }
+  .ledger-chip--ready .approvals { color: var(--green); }
+  .ledger-chip--merged .approvals { color: var(--purple); }
+  .approvals .ok { font-weight: 700; }
+
+  .branches { font-size: 11px; color: var(--muted); }
+  .branch { font-weight: 600; }
+  .branch--blue { color: var(--hook); }
+  .branch--yellow { color: var(--yellow); }
+  .branch--orange { color: var(--orange); }
+  .branch--red { color: var(--red); }
+  .arrow { color: var(--muted); padding: 0 2px; }
+  .muted { color: var(--muted); }
+
+  .compact { padding: 5px 8px; display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; }
+  .compact .sep { color: var(--muted); }
+</style>
+</head>
+<body>
+  <h1>Option 02 — Monospace Ledger Chip</h1>
+  <p class="sub">Flat terminal-inspired chip. Adds the PR number and an explicit uppercase state block instead of relying on color alone.</p>
+  <div class="features">
+    <span class="feature">PR number (#12)</span>
+    <span class="feature">explicit OPEN / READY / MERGED state</span>
+    <span class="feature">monospace typography</span>
+    <span class="feature">compact and two-line variants</span>
+  </div>
+
+  <section class="panel panel--light">
+    <p class="panel-title">Slack light theme</p>
+    <div class="rows">
+      <div class="row">
+        <span class="caption">0 approvals</span>
+        <span class="ledger-chip">
+          <span class="state-block">OPEN</span>
+          <span class="detail">
+            <span class="primary"><span class="repo">acme/app</span><span class="num">#12</span><span class="approvals">0/2</span></span>
+            <span class="branches"><span class="branch branch--red">main</span><span class="arrow">←</span><span class="muted">feature/checkout</span></span>
+          </span>
+        </span>
+      </div>
+      <div class="row">
+        <span class="caption">1 approval</span>
+        <span class="ledger-chip">
+          <span class="state-block">OPEN</span>
+          <span class="detail">
+            <span class="primary"><span class="repo">acme/app</span><span class="num">#12</span><span class="approvals"><span class="ok">1</span>/2</span></span>
+            <span class="branches"><span class="branch branch--red">main</span><span class="arrow">←</span><span class="muted">feature/checkout</span></span>
+          </span>
+        </span>
+      </div>
+      <div class="row">
+        <span class="caption">ready (2 approvals)</span>
+        <span class="ledger-chip ledger-chip--ready">
+          <span class="state-block">READY</span>
+          <span class="detail">
+            <span class="primary"><span class="repo">acme/app</span><span class="num">#12</span><span class="approvals"><span class="ok">2/2</span></span></span>
+            <span class="branches"><span class="branch branch--red">main</span><span class="arrow">←</span><span class="branch branch--blue">development</span></span>
+          </span>
+        </span>
+      </div>
+      <div class="row">
+        <span class="caption">qa threshold met</span>
+        <span class="ledger-chip ledger-chip--ready">
+          <span class="state-block">READY</span>
+          <span class="detail">
+            <span class="primary"><span class="repo">acme/app</span><span class="num">#12</span><span class="approvals"><span class="ok">1/1</span></span></span>
+            <span class="branches"><span class="branch branch--yellow">qa</span><span class="arrow">←</span><span class="muted">feature/checkout</span></span>
+          </span>
+        </span>
+      </div>
+      <div class="row">
+        <span class="caption">merged</span>
+        <span class="ledger-chip ledger-chip--merged">
+          <span class="state-block">MERGED</span>
+          <span class="detail">
+            <span class="primary"><span class="repo">acme/app</span><span class="num">#12</span><span class="approvals"></span></span>
+            <span class="branches"><span class="branch branch--red">main</span><span class="arrow">←</span><span class="muted">feature/old</span></span>
+          </span>
+        </span>
+      </div>
+      <div class="row">
+        <span class="caption">one-line compact</span>
+        <span class="ledger-chip ledger-chip--ready">
+          <span class="state-block">READY</span>
+          <span class="compact"><span class="repo">acme/app</span><span class="num">#12</span><span class="sep">·</span><span class="approvals"><span class="ok">2/2</span></span><span class="sep">·</span><span class="branches"><span class="branch branch--red">main</span><span class="arrow">←</span><span class="branch branch--blue">dev</span></span></span>
+        </span>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel panel--dark">
+    <p class="panel-title">Slack dark theme</p>
+    <div class="rows">
+      <div class="row">
+        <span class="caption">0 approvals</span>
+        <span class="ledger-chip">
+          <span class="state-block">OPEN</span>
+          <span class="detail">
+            <span class="primary"><span class="repo">acme/app</span><span class="num">#12</span><span class="approvals">0/2</span></span>
+            <span class="branches"><span class="branch branch--red">main</span><span class="arrow">←</span><span class="muted">feature/checkout</span></span>
+          </span>
+        </span>
+      </div>
+      <div class="row">
+        <span class="caption">1 approval</span>
+        <span class="ledger-chip">
+          <span class="state-block">OPEN</span>
+          <span class="detail">
+            <span class="primary"><span class="repo">acme/app</span><span class="num">#12</span><span class="approvals"><span class="ok">1</span>/2</span></span>
+            <span class="branches"><span class="branch branch--red">main</span><span class="arrow">←</span><span class="muted">feature/checkout</span></span>
+          </span>
+        </span>
+      </div>
+      <div class="row">
+        <span class="caption">ready (2 approvals)</span>
+        <span class="ledger-chip ledger-chip--ready">
+          <span class="state-block">READY</span>
+          <span class="detail">
+            <span class="primary"><span class="repo">acme/app</span><span class="num">#12</span><span class="approvals"><span class="ok">2/2</span></span></span>
+            <span class="branches"><span class="branch branch--red">main</span><span class="arrow">←</span><span class="branch branch--blue">development</span></span>
+          </span>
+        </span>
+      </div>
+      <div class="row">
+        <span class="caption">qa threshold met</span>
+        <span class="ledger-chip ledger-chip--ready">
+          <span class="state-block">READY</span>
+          <span class="detail">
+            <span class="primary"><span class="repo">acme/app</span><span class="num">#12</span><span class="approvals"><span class="ok">1/1</span></span></span>
+            <span class="branches"><span class="branch branch--yellow">qa</span><span class="arrow">←</span><span class="muted">feature/checkout</span></span>
+          </span>
+        </span>
+      </div>
+      <div class="row">
+        <span class="caption">merged</span>
+        <span class="ledger-chip ledger-chip--merged">
+          <span class="state-block">MERGED</span>
+          <span class="detail">
+            <span class="primary"><span class="repo">acme/app</span><span class="num">#12</span><span class="approvals"></span></span>
+            <span class="branches"><span class="branch branch--red">main</span><span class="arrow">←</span><span class="muted">feature/old</span></span>
+          </span>
+        </span>
+      </div>
+      <div class="row">
+        <span class="caption">one-line compact</span>
+        <span class="ledger-chip ledger-chip--ready">
+          <span class="state-block">READY</span>
+          <span class="compact"><span class="repo">acme/app</span><span class="num">#12</span><span class="sep">·</span><span class="approvals"><span class="ok">2/2</span></span><span class="sep">·</span><span class="branches"><span class="branch branch--red">main</span><span class="arrow">←</span><span class="branch branch--blue">dev</span></span></span>
+        </span>
+      </div>
+    </div>
+  </section>
+</body>
+</html>

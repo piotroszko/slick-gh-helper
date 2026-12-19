@@ -231,6 +231,258 @@ function requiredApprovals(branch, thresholds) {
   return thresholds.get(branch.trim()) ?? DEFAULT_REQUIRED_APPROVALS;
 }
 
+// src/plugins/GhHelper/badges.ts
+var BADGE_DESIGNS = [
+  "classic",
+  "approvalMeter",
+  "ledgerChip",
+  "miniCard",
+  "splitTag"
+];
+var DESIGN_CLASS = {
+  approvalMeter: "meter",
+  ledgerChip: "ledger",
+  miniCard: "card",
+  splitTag: "split"
+};
+function parseBadgeDesign(value) {
+  return typeof value === "string" && BADGE_DESIGNS.includes(value) ? value : "classic";
+}
+var BRANCH_COLORS = {
+  development: "blue",
+  dev: "blue",
+  develop: "blue",
+  qa: "yellow",
+  staging: "orange",
+  prod: "red",
+  production: "red",
+  master: "red",
+  base: "red",
+  main: "red"
+};
+function branchColor(branch) {
+  return BRANCH_COLORS[branch.trim().toLowerCase()] ?? null;
+}
+function branchClass(branch, prefix) {
+  const color = branchColor(branch);
+  return color ? `${prefix} ${prefix}--${color}` : prefix;
+}
+function requiredCount(status, thresholds) {
+  return Math.max(1, requiredApprovals(status.branch, thresholds));
+}
+function isReady(status, thresholds) {
+  return !status.merged && status.approvals >= requiredCount(status, thresholds);
+}
+function badgeClass(base, status, thresholds, design) {
+  const modifier = status.merged ? "--merged" : status.approvals === 0 ? "--zero" : isReady(status, thresholds) ? "--green" : "";
+  const className = modifier ? `${base} ${base}${modifier}` : base;
+  if (design === "classic") return className;
+  return `${className} ${base}--design-${DESIGN_CLASS[design]} slick-gh-helper-design-${DESIGN_CLASS[design]}`;
+}
+function classicBranchText(branch, key) {
+  const color = branchColor(branch);
+  return React.createElement(
+    "span",
+    {
+      key,
+      className: ["slick-gh-helper-badge-branch", color ? `slick-gh-helper-badge-branch--${color}` : null].filter(Boolean).join(" ")
+    },
+    branch
+  );
+}
+function branchText(branch, key) {
+  return React.createElement(
+    "span",
+    { key, className: branchClass(branch, "slick-gh-helper-badge-branch") },
+    branch
+  );
+}
+function branchArrow(key, arrowClass = "slick-gh-helper-badge-branch-arrow", label = " \u2190 ") {
+  return React.createElement("span", { key, className: arrowClass }, label);
+}
+function branchRow(status, key = "branches") {
+  if (!status.branch || !status.sourceBranch) return null;
+  return React.createElement(
+    "span",
+    { key, className: "slick-gh-helper-badge-branches" },
+    branchText(status.branch, "target"),
+    branchArrow("arrow"),
+    branchText(status.sourceBranch, "source")
+  );
+}
+function cardBranchChip(branch, key) {
+  return React.createElement(
+    "span",
+    { key, className: branchClass(branch, "slick-gh-helper-card-branch") },
+    branch
+  );
+}
+function classicContent(pr, status, showBranches) {
+  const label = React.createElement(
+    "span",
+    { className: "slick-gh-helper-badge-label" },
+    React.createElement("span", { className: "slick-gh-helper-badge-repo" }, pr.repo),
+    ` - ${formatPrStatus(status)}`
+  );
+  if (!showBranches || !status.branch || !status.sourceBranch) return label;
+  return React.createElement(
+    "span",
+    { className: "slick-gh-helper-badge-content" },
+    label,
+    React.createElement(
+      "span",
+      { className: "slick-gh-helper-badge-branches" },
+      classicBranchText(status.branch, "target"),
+      React.createElement("span", { key: "arrow", className: "slick-gh-helper-badge-branch-arrow" }, " <- "),
+      classicBranchText(status.sourceBranch, "source")
+    )
+  );
+}
+function meterContent(pr, status, showBranches, thresholds) {
+  const ready = isReady(status, thresholds);
+  const glyph = status.merged || ready ? "\u2713" : "\u25CB";
+  const required = requiredCount(status, thresholds);
+  const slots = Math.min(required, 4);
+  const filled = Math.min(status.approvals, slots);
+  const meter = status.merged ? null : React.createElement(
+    "span",
+    { key: "meter", className: "slick-gh-helper-meter" },
+    Array.from(
+      { length: slots },
+      (_, index) => React.createElement("i", {
+        key: index,
+        className: index < filled ? "on" : void 0
+      })
+    )
+  );
+  const top = React.createElement(
+    "span",
+    { key: "top", className: "slick-gh-helper-meter-top" },
+    React.createElement("span", { className: "slick-gh-helper-badge-repo" }, pr.repo),
+    React.createElement("span", { className: "slick-gh-helper-meter-status" }, formatPrStatus(status)),
+    meter
+  );
+  const contentChildren = [top];
+  if (showBranches) {
+    const branches = branchRow(status);
+    if (branches) contentChildren.push(branches);
+  }
+  return [
+    React.createElement("span", { key: "glyph", className: "slick-gh-helper-meter-glyph" }, glyph),
+    React.createElement("span", { key: "content", className: "slick-gh-helper-meter-content" }, contentChildren)
+  ];
+}
+function ledgerContent(pr, status, showBranches, thresholds) {
+  const ready = isReady(status, thresholds);
+  const word = status.merged ? "MERGED" : ready ? "READY" : "OPEN";
+  const required = requiredCount(status, thresholds);
+  const filled = Math.min(status.approvals, required);
+  const primaryChildren = [
+    React.createElement("span", { key: "repo", className: "slick-gh-helper-badge-repo" }, pr.repo),
+    React.createElement("span", { key: "num", className: "slick-gh-helper-ledger-num" }, `#${pr.number}`)
+  ];
+  if (!status.merged) {
+    primaryChildren.push(
+      React.createElement(
+        "span",
+        { key: "count", className: "slick-gh-helper-ledger-count" },
+        `${filled}/${required}`
+      )
+    );
+  }
+  const detailChildren = [
+    React.createElement("span", { key: "primary", className: "slick-gh-helper-ledger-primary" }, primaryChildren)
+  ];
+  if (showBranches) {
+    const branches = branchRow(status);
+    if (branches) detailChildren.push(branches);
+  }
+  return [
+    React.createElement("span", { key: "state", className: "slick-gh-helper-ledger-state" }, word),
+    React.createElement("span", { key: "detail", className: "slick-gh-helper-ledger-detail" }, detailChildren)
+  ];
+}
+function cardContent(pr, status, showBranches, thresholds) {
+  const ready = isReady(status, thresholds);
+  const verdict = status.merged ? "Merged" : ready ? "Ready" : "Needs review";
+  const required = requiredCount(status, thresholds);
+  const slots = Math.min(required, 4);
+  const filled = Math.min(status.approvals, slots);
+  const pips = React.createElement(
+    "span",
+    { key: "pips", className: "slick-gh-helper-card-pips" },
+    Array.from(
+      { length: slots },
+      (_, index) => React.createElement(
+        "span",
+        {
+          key: index,
+          className: index < filled ? "slick-gh-helper-card-pip slick-gh-helper-card-pip--on" : "slick-gh-helper-card-pip"
+        },
+        index < filled ? "\u2713" : ""
+      )
+    )
+  );
+  const hasBranches = showBranches && status.branch && status.sourceBranch;
+  const countText = hasBranches ? `${filled} of ${required}` : `${filled} of ${required} approvals`;
+  const metaChildren = [
+    pips,
+    React.createElement("span", { key: "count", className: "slick-gh-helper-card-count" }, countText)
+  ];
+  if (hasBranches) {
+    metaChildren.push(
+      React.createElement("span", { key: "divider", className: "slick-gh-helper-card-divider" }, "\xB7"),
+      cardBranchChip(status.branch, "target"),
+      branchArrow("arrow", "slick-gh-helper-badge-branch-arrow", "\u2190"),
+      cardBranchChip(status.sourceBranch, "source")
+    );
+  }
+  return [
+    React.createElement(
+      "span",
+      { key: "head", className: "slick-gh-helper-card-head" },
+      React.createElement("span", { key: "dot", className: "slick-gh-helper-card-dot" }),
+      React.createElement("span", { key: "repo", className: "slick-gh-helper-badge-repo" }, pr.repo),
+      React.createElement("span", { key: "num", className: "slick-gh-helper-card-num" }, `#${pr.number}`),
+      React.createElement("span", { key: "verdict", className: "slick-gh-helper-card-verdict" }, verdict)
+    ),
+    React.createElement("span", { key: "meta", className: "slick-gh-helper-card-meta" }, metaChildren)
+  ];
+}
+function splitContent(pr, status, showBranches, thresholds) {
+  const ready = isReady(status, thresholds);
+  const word = status.merged ? "Merged" : ready ? "Ready" : "Open";
+  const required = requiredCount(status, thresholds);
+  const filled = Math.min(status.approvals, required);
+  const stateChildren = [
+    React.createElement("span", { key: "word", className: "slick-gh-helper-split-word" }, word)
+  ];
+  if (!status.merged) {
+    stateChildren.push(
+      React.createElement("span", { key: "count", className: "slick-gh-helper-split-count" }, `${filled}/${required}`)
+    );
+  }
+  const bodyChildren = [
+    React.createElement("span", { key: "repo", className: "slick-gh-helper-badge-repo" }, pr.repo)
+  ];
+  if (showBranches) {
+    const branches = branchRow(status);
+    if (branches) bodyChildren.push(branches);
+  }
+  return [
+    React.createElement("span", { key: "state", className: "slick-gh-helper-split-state" }, stateChildren),
+    React.createElement("span", { key: "body", className: "slick-gh-helper-split-body" }, bodyChildren)
+  ];
+}
+function badgeContent(pr, status, options) {
+  const { design, showBranches, thresholds } = options;
+  if (design === "approvalMeter") return meterContent(pr, status, showBranches, thresholds);
+  if (design === "ledgerChip") return ledgerContent(pr, status, showBranches, thresholds);
+  if (design === "miniCard") return cardContent(pr, status, showBranches, thresholds);
+  if (design === "splitTag") return splitContent(pr, status, showBranches, thresholds);
+  return classicContent(pr, status, showBranches);
+}
+
 // src/plugins/GhHelper/bridge.ts
 function isObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -638,6 +890,19 @@ var settings = {
     description: "Add the target <- source branch in smaller text beneath the status inside each badge.",
     default: false
   },
+  badgeDesign: {
+    type: "select",
+    label: "Badge design",
+    description: "Visual style for PR badges in both display modes. Preview each design in mockups/badge-designs/index.html.",
+    default: "classic",
+    options: [
+      { value: "classic", label: "Classic pill \u2014 repo + status + branch line" },
+      { value: "approvalMeter", label: "Approval Meter Pill \u2014 glyph + approval meter" },
+      { value: "ledgerChip", label: "Monospace Ledger Chip \u2014 #12 \xB7 OPEN/READY \xB7 2/2" },
+      { value: "miniCard", label: "Mini PR Card \u2014 verdict + pips + branch chips" },
+      { value: "splitTag", label: "Split Status Tag \u2014 solid verdict + progress count" }
+    ]
+  },
   token: {
     type: "text",
     label: "GitHub token (optional)",
@@ -869,21 +1134,24 @@ var STYLE = `
 .slick-gh-helper-badge,
 .slick-gh-helper-link-badge {
   display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 8px 1px 6px;
-  border: 1px solid var(--slick-gh-border, rgba(128, 128, 128, 0.45));
-  border-radius: 999px;
+  flex-direction: var(--slick-gh-flex-direction, row);
+  align-items: var(--slick-gh-align, center);
+  gap: var(--slick-gh-gap, 4px);
+  padding: var(--slick-gh-padding, 1px 8px 1px 6px);
+  border: var(--slick-gh-border-width, 1px) solid var(--slick-gh-border, rgba(128, 128, 128, 0.45));
+  border-radius: var(--slick-gh-radius, 999px);
   background: var(--slick-gh-bg, rgba(128, 128, 128, 0.14));
-  color: inherit;
-  font-size: 0.85em;
-  font-weight: 600;
-  line-height: 1.45;
+  color: var(--slick-gh-color, inherit);
+  font-family: var(--slick-gh-font-family, inherit);
+  font-size: var(--slick-gh-font-size, 0.85em);
+  font-weight: var(--slick-gh-font-weight, 600);
+  line-height: var(--slick-gh-line-height, 1.45);
   text-decoration: none;
   vertical-align: middle;
-  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.12);
+  box-shadow: var(--slick-gh-shadow, 0 1px 0 rgba(0, 0, 0, 0.12));
   opacity: var(--slick-gh-opacity, 0.9);
-  white-space: nowrap;
+  overflow: var(--slick-gh-overflow, visible);
+  white-space: var(--slick-gh-white-space, nowrap);
 }
 .slick-gh-helper-badge:hover,
 .slick-gh-helper-link-badge:hover {
@@ -969,22 +1237,25 @@ var STYLE = `
 }
 .slick-gh-helper-link-badge {
   display: inline-flex !important;
-  align-items: center !important;
-  gap: 4px !important;
+  flex-direction: var(--slick-gh-flex-direction, row) !important;
+  align-items: var(--slick-gh-align, center) !important;
+  gap: var(--slick-gh-gap, 4px) !important;
   margin: 2px 2px !important;
-  padding: 1px 8px 1px 6px !important;
-  border: 1px solid var(--slick-gh-border, rgba(128, 128, 128, 0.45)) !important;
-  border-radius: 999px !important;
+  padding: var(--slick-gh-padding, 1px 8px 1px 6px) !important;
+  border: var(--slick-gh-border-width, 1px) solid var(--slick-gh-border, rgba(128, 128, 128, 0.45)) !important;
+  border-radius: var(--slick-gh-radius, 999px) !important;
   background: var(--slick-gh-bg, rgba(128, 128, 128, 0.14)) !important;
-  color: inherit !important;
-  font-size: 0.85em !important;
-  font-weight: 600 !important;
-  line-height: 1.45 !important;
+  color: var(--slick-gh-color, inherit) !important;
+  font-family: var(--slick-gh-font-family, inherit) !important;
+  font-size: var(--slick-gh-font-size, 0.85em) !important;
+  font-weight: var(--slick-gh-font-weight, 600) !important;
+  line-height: var(--slick-gh-line-height, 1.45) !important;
   text-decoration: none !important;
   vertical-align: middle;
-  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.12) !important;
+  box-shadow: var(--slick-gh-shadow, 0 1px 0 rgba(0, 0, 0, 0.12)) !important;
   opacity: var(--slick-gh-opacity, 0.9) !important;
-  white-space: nowrap;
+  overflow: var(--slick-gh-overflow, visible) !important;
+  white-space: var(--slick-gh-white-space, nowrap);
 }
 .slick-gh-helper-link-badge > svg,
 .slick-gh-helper-link-badge > img {
@@ -1015,72 +1286,373 @@ var STYLE = `
   max-width: none !important;
   overflow: visible !important;
 }
+
+/* New badge designs */
+.slick-gh-helper-badge[class*="--design-"]::before,
+.slick-gh-helper-link-badge[class*="--design-"]::before {
+  display: none;
+  content: none;
+}
+.slick-gh-helper-badge[class*="--design-"][class*="--zero"],
+.slick-gh-helper-link-badge[class*="--design-"][class*="--zero"] {
+  --slick-gh-opacity: 0.96;
+}
+
+/* 01 \u2014 Approval Meter Pill */
+.slick-gh-helper-design-meter {
+  --slick-gh-padding: 4px 11px 4px 9px;
+  --slick-gh-gap: 7px;
+  --slick-gh-radius: 12px;
+  --slick-gh-font-weight: 500;
+  --slick-gh-shadow: 0 1px 0 rgba(0, 0, 0, 0.06);
+}
+.slick-gh-helper-meter-glyph {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  opacity: 0.45;
+}
+.slick-gh-helper-design-meter[class*="--green"] .slick-gh-helper-meter-glyph,
+.slick-gh-helper-design-meter[class*="--merged"] .slick-gh-helper-meter-glyph {
+  border-color: var(--slick-gh-accent);
+  color: var(--slick-gh-accent);
+  opacity: 1;
+}
+.slick-gh-helper-meter-content {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1px;
+  line-height: 1.2;
+}
+.slick-gh-helper-meter-top {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.slick-gh-helper-meter-status {
+  color: inherit;
+  font-weight: 450;
+  opacity: 0.72;
+}
+.slick-gh-helper-meter {
+  display: inline-flex;
+  gap: 2px;
+  margin-left: 2px;
+}
+.slick-gh-helper-meter i {
+  display: block;
+  width: 8px;
+  height: 4px;
+  border-radius: 1px;
+  background: color-mix(in srgb, currentColor 26%, transparent);
+}
+.slick-gh-helper-meter i.on {
+  background: var(--slick-gh-accent, #9aa4b2);
+}
+.slick-gh-helper-design-meter:not([class*="--green"]):not([class*="--merged"]) .slick-gh-helper-meter i.on {
+  background: #d97706;
+  background: color-mix(in srgb, #f59e0b 75%, currentColor);
+}
+.slick-gh-helper-design-meter[class*="--merged"] .slick-gh-helper-meter-status {
+  color: var(--slick-gh-accent);
+  opacity: 1;
+}
+.slick-gh-helper-design-meter .slick-gh-helper-badge-branches {
+  font-size: 11px;
+  font-weight: 450;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+}
+
+/* 02 \u2014 Monospace Ledger Chip */
+.slick-gh-helper-design-ledger {
+  --slick-gh-padding: 0;
+  --slick-gh-gap: 0;
+  --slick-gh-radius: 5px;
+  --slick-gh-font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --slick-gh-font-size: 12.5px;
+  --slick-gh-font-weight: 500;
+  --slick-gh-line-height: 1.15;
+  --slick-gh-shadow: 0 1px 0 rgba(0, 0, 0, 0.08);
+  --slick-gh-overflow: hidden;
+  --slick-gh-bg: rgba(128, 128, 128, 0.1);
+  --slick-gh-border: rgba(128, 128, 128, 0.35);
+}
+.slick-gh-helper-ledger-state {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 7px;
+  background: rgba(128, 128, 128, 0.16);
+  color: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  opacity: 0.8;
+}
+.slick-gh-helper-design-ledger[class*="--green"] .slick-gh-helper-ledger-state,
+.slick-gh-helper-design-ledger[class*="--merged"] .slick-gh-helper-ledger-state {
+  background: color-mix(in srgb, var(--slick-gh-accent) 17%, transparent);
+  color: var(--slick-gh-accent);
+  opacity: 1;
+}
+.slick-gh-helper-design-ledger .slick-gh-helper-badge-repo,
+.slick-gh-helper-design-ledger .slick-gh-helper-ledger-num,
+.slick-gh-helper-design-ledger .slick-gh-helper-ledger-count {
+  font-weight: 650;
+}
+.slick-gh-helper-ledger-detail {
+  display: inline-flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 5px 8px;
+}
+.slick-gh-helper-ledger-primary {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+.slick-gh-helper-ledger-num,
+.slick-gh-helper-ledger-count {
+  color: inherit;
+  opacity: 0.66;
+}
+.slick-gh-helper-design-ledger[class*="--green"] .slick-gh-helper-ledger-count,
+.slick-gh-helper-design-ledger[class*="--merged"] .slick-gh-helper-ledger-count {
+  color: var(--slick-gh-accent);
+  opacity: 1;
+}
+.slick-gh-helper-design-ledger .slick-gh-helper-badge-branches {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.15;
+  letter-spacing: 0;
+}
+
+/* 03 \u2014 Mini PR Card */
+.slick-gh-helper-design-card {
+  --slick-gh-flex-direction: column;
+  --slick-gh-align: stretch;
+  --slick-gh-gap: 5px;
+  --slick-gh-padding: 7px 10px 7px 12px;
+  --slick-gh-radius: 8px;
+  --slick-gh-font-size: 13.5px;
+  --slick-gh-font-weight: 500;
+  --slick-gh-line-height: 1.2;
+  --slick-gh-bg: color-mix(in srgb, currentColor 4%, transparent);
+  --slick-gh-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  min-width: 190px;
+}
+.slick-gh-helper-badge--design-card {
+  border-left: 3px solid var(--slick-gh-accent, #9aa4b2);
+}
+.slick-gh-helper-link-badge--design-card {
+  border-left: 3px solid var(--slick-gh-accent, #9aa4b2) !important;
+}
+.slick-gh-helper-design-card {
+  box-sizing: border-box;
+}
+.slick-gh-helper-link-badge--design-card {
+  margin: 3px 2px !important;
+}
+.slick-gh-helper-design-card .slick-gh-helper-badge-repo {
+  font-weight: 750;
+}
+.slick-gh-helper-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.slick-gh-helper-card-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.5;
+}
+.slick-gh-helper-design-card[class*="--green"] .slick-gh-helper-card-dot,
+.slick-gh-helper-design-card[class*="--merged"] .slick-gh-helper-card-dot {
+  background: var(--slick-gh-accent);
+  opacity: 1;
+}
+.slick-gh-helper-card-num {
+  color: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 0.62;
+}
+.slick-gh-helper-card-verdict {
+  margin-left: auto;
+  padding: 2px 5px;
+  border-radius: 4px;
+  color: #c2410c;
+  color: color-mix(in srgb, #f97316 72%, currentColor);
+  background: color-mix(in srgb, #f97316 14%, transparent);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.slick-gh-helper-design-card[class*="--green"] .slick-gh-helper-card-verdict,
+.slick-gh-helper-design-card[class*="--merged"] .slick-gh-helper-card-verdict {
+  color: var(--slick-gh-accent);
+  background: color-mix(in srgb, var(--slick-gh-accent) 15%, transparent);
+}
+.slick-gh-helper-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.slick-gh-helper-card-pips {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+}
+.slick-gh-helper-card-pip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  color: transparent;
+  font-size: 8px;
+  font-weight: 700;
+  opacity: 0.35;
+}
+.slick-gh-helper-card-pip--on {
+  border-color: color-mix(in srgb, var(--slick-gh-accent, #9aa4b2) 72%, #111827);
+  background: color-mix(in srgb, var(--slick-gh-accent, #9aa4b2) 72%, #111827);
+  color: #fff;
+  opacity: 1;
+}
+.slick-gh-helper-card-count {
+  color: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.65;
+}
+.slick-gh-helper-card-divider {
+  color: inherit;
+  font-size: 10px;
+  opacity: 0.4;
+}
+.slick-gh-helper-card-branch {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  color: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.slick-gh-helper-card-branch--blue {
+  color: #2563eb;
+  color: color-mix(in srgb, #3b82f6 68%, currentColor);
+  background: color-mix(in srgb, #3b82f6 15%, transparent);
+}
+.slick-gh-helper-card-branch--yellow {
+  color: #b8860b;
+  color: color-mix(in srgb, #eab308 40%, currentColor);
+  background: color-mix(in srgb, #eab308 14%, transparent);
+}
+.slick-gh-helper-card-branch--orange {
+  color: #d97706;
+  color: color-mix(in srgb, #f97316 68%, currentColor);
+  background: color-mix(in srgb, #f97316 15%, transparent);
+}
+.slick-gh-helper-card-branch--red {
+  color: #dc2626;
+  color: color-mix(in srgb, #ef4444 68%, currentColor);
+  background: color-mix(in srgb, #ef4444 14%, transparent);
+}
+
+/* 04 \u2014 Split Status Tag */
+.slick-gh-helper-design-split {
+  --slick-gh-padding: 0;
+  --slick-gh-gap: 0;
+  --slick-gh-radius: 7px;
+  --slick-gh-font-size: 13.5px;
+  --slick-gh-font-weight: 500;
+  --slick-gh-line-height: 1.1;
+  --slick-gh-align: stretch;
+  --slick-gh-overflow: hidden;
+  --slick-gh-shadow: 0 1px 0 rgba(0, 0, 0, 0.08);
+  --slick-gh-bg: transparent;
+}
+.slick-gh-helper-design-split .slick-gh-helper-badge-repo {
+  font-size: 13.5px;
+  font-weight: 700;
+}
+.slick-gh-helper-split-state {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 58px;
+  padding: 6px 10px;
+  background: rgba(128, 128, 128, 0.14);
+  color: inherit;
+}
+.slick-gh-helper-design-split .slick-gh-helper-split-word {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+.slick-gh-helper-design-split .slick-gh-helper-split-count {
+  font-size: 11.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.95;
+}
+.slick-gh-helper-design-split[class*="--zero"] .slick-gh-helper-split-state {
+  background: #5c626b;
+  color: #fff;
+}
+.slick-gh-helper-design-split[class*="--green"] .slick-gh-helper-split-state {
+  background: #1f7a4d;
+  color: #fff;
+}
+.slick-gh-helper-design-split[class*="--merged"] .slick-gh-helper-split-state {
+  background: #7c3aed;
+  color: #fff;
+  gap: 0;
+}
+.slick-gh-helper-design-split[class*="--merged"] .slick-gh-helper-split-count {
+  display: none;
+}
+.slick-gh-helper-split-body {
+  display: inline-flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  padding: 5px 9px;
+}
+.slick-gh-helper-design-split .slick-gh-helper-badge-branches {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.1;
+}
 `;
-function badgeClass(base, status, thresholds) {
-  const modifier = status.merged ? "--merged" : status.approvals === 0 ? "--zero" : status.approvals >= requiredApprovals(status.branch, thresholds) ? "--green" : "";
-  return modifier ? `${base} ${base}${modifier}` : base;
-}
-var BRANCH_COLORS = /* @__PURE__ */ new Map([
-  ["development", "blue"],
-  ["dev", "blue"],
-  ["develop", "blue"],
-  ["qa", "yellow"],
-  ["staging", "orange"],
-  ["prod", "red"],
-  ["production", "red"],
-  ["master", "red"],
-  ["base", "red"],
-  ["main", "red"]
-]);
-function branchColorClass(branch) {
-  const color = BRANCH_COLORS.get(branch.trim().toLowerCase());
-  return color ? `slick-gh-helper-badge-branch--${color}` : null;
-}
-function branchText(branch, key) {
-  const colorClass = branchColorClass(branch);
-  return React.createElement(
-    "span",
-    {
-      key,
-      className: [
-        "slick-gh-helper-badge-branch",
-        colorClass
-      ].filter(Boolean).join(" ")
-    },
-    branch
-  );
-}
-function branchDirection(status) {
-  if (!status.branch || !status.sourceBranch) return null;
-  return [
-    branchText(status.branch, "target"),
-    React.createElement(
-      "span",
-      { key: "arrow", className: "slick-gh-helper-badge-branch-arrow" },
-      " <- "
-    ),
-    branchText(status.sourceBranch, "source")
-  ];
-}
-function badgeLabel(pr, status) {
-  return React.createElement(
-    "span",
-    { className: "slick-gh-helper-badge-label" },
-    React.createElement("span", { className: "slick-gh-helper-badge-repo" }, pr.repo),
-    ` - ${formatPrStatus(status)}`
-  );
-}
-function badgeContent(pr, status, showBranches) {
-  const label = badgeLabel(pr, status);
-  const branches = showBranches ? branchDirection(status) : null;
-  if (!branches) return label;
-  return React.createElement(
-    "span",
-    { className: "slick-gh-helper-badge-content" },
-    label,
-    React.createElement("span", { className: "slick-gh-helper-badge-branches" }, branches)
-  );
-}
 var LookupCancelled = class extends Error {
 };
 function readRepoAccess(value) {
@@ -1121,6 +1693,7 @@ var GhHelper = class extends import_slick.SlickPlugin {
   hosts = DEFAULT_HOSTS;
   branchThresholds = parseBranchThresholds(settings.branchThresholds.default);
   showBranches = false;
+  badgeDesign = "classic";
   pending = /* @__PURE__ */ new Set();
   serverClient = null;
   nextServerWatchId = 1;
@@ -1168,13 +1741,22 @@ var GhHelper = class extends import_slick.SlickPlugin {
           "a",
           {
             key: pr.key,
-            className: badgeClass("slick-gh-helper-badge", status, this.branchThresholds),
+            className: badgeClass(
+              "slick-gh-helper-badge",
+              status,
+              this.branchThresholds,
+              this.badgeDesign
+            ),
             href: pr.url,
             target: "_blank",
             rel: "noopener noreferrer",
             title: `${pr.repo} \u2014 ${status.state}, ${status.approvals} approval${status.approvals === 1 ? "" : "s"}`
           },
-          badgeContent(pr, status, this.showBranches)
+          badgeContent(pr, status, {
+            design: this.badgeDesign,
+            showBranches: this.showBranches,
+            thresholds: this.branchThresholds
+          })
         )
       )
     );
@@ -1185,8 +1767,17 @@ var GhHelper = class extends import_slick.SlickPlugin {
     if (!status) return React.createElement(props.Original, props.linkProps);
     return React.createElement(props.Original, {
       ...props.linkProps,
-      className: badgeClass("slick-gh-helper-link-badge", status, this.branchThresholds),
-      children: badgeContent(props.pr, status, this.showBranches),
+      className: badgeClass(
+        "slick-gh-helper-link-badge",
+        status,
+        this.branchThresholds,
+        this.badgeDesign
+      ),
+      children: badgeContent(props.pr, status, {
+        design: this.badgeDesign,
+        showBranches: this.showBranches,
+        thresholds: this.branchThresholds
+      }),
       title: `${props.pr.repo} \u2014 ${status.state}, ${status.approvals} approval${status.approvals === 1 ? "" : "s"}`
     });
   };
@@ -1210,6 +1801,7 @@ var GhHelper = class extends import_slick.SlickPlugin {
       this.config.branchThresholds === void 0 ? settings.branchThresholds.default : this.config.branchThresholds
     );
     this.showBranches = this.config.showBranches === true;
+    this.badgeDesign = parseBadgeDesign(this.config.badgeDesign);
     this.api.setStyle(STYLE, "badges");
     this.patchRows("MessageText");
     this.patchRows("Blocks");
