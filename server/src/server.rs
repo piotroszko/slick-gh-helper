@@ -23,6 +23,8 @@ const DEFAULT_LOW_APPROVAL_POLL_MS: u64 = 20_000;
 const DEFAULT_HIGH_APPROVAL_POLL_MS: u64 = 5 * 60_000;
 const DEFAULT_TICK_MS: u64 = 100;
 const MAX_REQUEST_PRS: usize = 2000;
+const MAX_CONNECTIONS: usize = 64;
+const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const TOKEN_FILE_NAME: &str = "auth-token";
 
@@ -147,6 +149,7 @@ pub struct ServerState {
     token: String,
     inner: Mutex<Inner>,
     next_client_id: AtomicU64,
+    connections: Arc<tokio::sync::Semaphore>,
 }
 
 fn parse_prs(value: &Value) -> Result<Vec<PrKey>, String> {
@@ -254,6 +257,7 @@ impl ServerState {
                 clients: HashMap::new(),
             }),
             next_client_id: AtomicU64::new(1),
+            connections: Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS)),
         })
     }
 
@@ -546,6 +550,12 @@ async fn read_auth_token(socket: &mut WebSocket) -> Result<String, String> {
 }
 
 async fn handle_socket(state: Arc<ServerState>, mut socket: WebSocket) {
+    let Ok(_connection_permit) = Arc::clone(&state.connections).try_acquire_owned() else {
+        let payload = ws_error("too-many-connections", "Too many connections.");
+        let _ = send_ws_json(&mut socket, &payload).await;
+        let _ = socket.send(Message::Close(None)).await;
+        return;
+    };
     let token = match tokio::time::timeout(IO_TIMEOUT, read_auth_token(&mut socket)).await {
         Ok(Ok(token)) => token,
         Ok(Err(message)) if message.is_empty() => return,
@@ -632,7 +642,10 @@ async fn ws_handler(
     upgrade: WebSocketUpgrade,
     State(state): State<Arc<ServerState>>,
 ) -> Response {
-    upgrade.on_upgrade(move |socket| handle_socket(state, socket))
+    upgrade
+        .max_message_size(MAX_MESSAGE_BYTES)
+        .max_frame_size(MAX_MESSAGE_BYTES)
+        .on_upgrade(move |socket| handle_socket(state, socket))
 }
 
 async fn serve_listener(
@@ -999,6 +1012,60 @@ mod tests {
             cached["statuses"]["github.com/acme/app#2"]["approvals"],
             2
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn websocket_rejects_messages_over_one_mebibyte() {
+        let dir = temp_dir("ws-limit");
+        let runner = Box::new(FakeRunner {
+            requests: Arc::new(Mutex::new(Vec::new())),
+            open_counter: Mutex::new(0),
+        });
+        let url = start_test_server(&dir, runner);
+        let mut client = ws_connect(&url);
+        ws_send_json(
+            &mut client,
+            &json!({"type": "auth", "token": "secret-token"}),
+        );
+        assert_eq!(ws_read_json(&mut client)["ok"], true);
+
+        let oversized = format!(
+            "{{\"type\":\"watch\",\"prs\":[],\"padding\":\"{}\"}}",
+            "x".repeat(MAX_MESSAGE_BYTES)
+        );
+        let _ = client.send(tungstenite::Message::text(oversized));
+        match client.read() {
+            Ok(tungstenite::Message::Close(_)) | Err(_) => {}
+            Ok(message) => panic!("expected oversized message to close connection, got {message:?}"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn websocket_limits_active_connections_to_64() {
+        let dir = temp_dir("ws-connections");
+        let runner = Box::new(FakeRunner {
+            requests: Arc::new(Mutex::new(Vec::new())),
+            open_counter: Mutex::new(0),
+        });
+        let url = start_test_server(&dir, runner);
+        let mut clients = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            let mut client = ws_connect(&url);
+            ws_send_json(
+                &mut client,
+                &json!({"type": "auth", "token": "secret-token"}),
+            );
+            assert_eq!(ws_read_json(&mut client)["ok"], true);
+            clients.push(client);
+        }
+
+        let mut rejected = ws_connect(&url);
+        let reply = ws_read_json(&mut rejected);
+        assert_eq!(reply["type"], "error");
+        assert_eq!(reply["reason"], "too-many-connections");
+        drop(clients);
         let _ = std::fs::remove_dir_all(dir);
     }
 
