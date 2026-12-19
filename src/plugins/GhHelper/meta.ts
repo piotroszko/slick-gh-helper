@@ -69,10 +69,11 @@ export const settings = {
     type: 'number',
     label: 'PR status cache (minutes)',
     description:
-      'REST mode only: how long to reuse a non-merged PR status with fewer than 2 approvals. Bridge mode uses 2 minutes; 2+ approval PRs are rechecked at least every 30 minutes.',
+      'How long to reuse a non-merged PR status with fewer than 2 approvals; 2+ approval PRs are rechecked at least every 30 minutes.',
     default: 5,
     min: 1,
     max: 1440,
+    when: { setting: 'mode', is: 'api' },
   },
   branchThresholds: {
     type: 'text',
