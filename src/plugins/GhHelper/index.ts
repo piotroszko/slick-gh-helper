@@ -154,7 +154,7 @@ const STYLE = `
   display: inline-flex !important;
   align-items: center !important;
   gap: 4px !important;
-  margin: 0 2px;
+  margin: 2px 2px !important;
   padding: 1px 8px 1px 6px !important;
   border: 1px solid var(--slick-gh-border, rgba(128, 128, 128, 0.45)) !important;
   border-radius: 999px !important;

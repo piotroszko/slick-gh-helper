@@ -1610,6 +1610,10 @@ test('optionally shows target <- source branch direction under the status in bot
   );
   assert.equal(linkArrow.props.className, 'slick-gh-helper-badge-branch-arrow');
   assert.equal(linkSource.props.className, 'slick-gh-helper-badge-branch');
+  assert.match(
+    linkHarness.styles[0]!.css ?? '',
+    /\.slick-gh-helper-link-badge\s*\{[^}]*margin:\s*2px 2px\s*!important/,
+  );
   clearFakeIntervals();
 });
 
