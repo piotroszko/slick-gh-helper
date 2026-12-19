@@ -51,6 +51,19 @@ declare module '$slick' {
     clear(): Promise<boolean>;
   };
 
+  export type SlickSettingsTab = {
+    label: string;
+    icon?: unknown;
+    render: () => unknown;
+  };
+
+  export type SlickSettingsAPI = {
+    set(key: string, value: unknown): Promise<boolean>;
+    addTab(tab: SlickSettingsTab): () => void;
+    openTab(): Promise<boolean>;
+    panel(render: () => unknown): () => void;
+  };
+
   export type SlickAPI = {
     readonly id: string;
     readonly signal: AbortSignal;
@@ -60,6 +73,7 @@ declare module '$slick' {
     Store: new <T>(initial: T) => StoreLike<T>;
     Cache: <T>(name: string, ttlMs?: number | ((value: T) => number), maxEntries?: number) => CacheLike<T>;
     storage: SlickStorage;
+    settings: SlickSettingsAPI;
     patchComponent<P>(
       name:
         | string

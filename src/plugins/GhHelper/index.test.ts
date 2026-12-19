@@ -55,6 +55,7 @@ const globalWithReact = globalThis as unknown as {
     Fragment: symbol;
     createElement: typeof createElement;
     useEffect: (effect: () => void) => void;
+    useState: <T>(initial: T | (() => T)) => [T, (next: T | ((previous: T) => T)) => void];
   };
 };
 globalWithReact.React = {
@@ -63,6 +64,10 @@ globalWithReact.React = {
   useEffect: (effect) => {
     reactEffects.push(effect);
   },
+  useState: <T>(initial: T | (() => T)): [T, (next: T | ((previous: T) => T)) => void] => [
+    typeof initial === 'function' ? (initial as unknown as () => T)() : initial,
+    () => {},
+  ],
 };
 
 const bundle = await build({
@@ -123,6 +128,8 @@ type Harness = {
   styles: { css: string | null; key?: string }[];
   fetchCalls: FetchCall[];
   storage: Map<string, unknown>;
+  settingsSets: { key: string; value: unknown }[];
+  settingsPanels: (() => unknown)[];
   render(component: string, props: RowProps): RenderResult;
   setActive(active: boolean): void;
 };
@@ -194,6 +201,8 @@ function createHarness(
   const patches = new Map<string, Patch>();
   const styles: { css: string | null; key?: string }[] = [];
   const fetchCalls: FetchCall[] = [];
+  const settingsSets: { key: string; value: unknown }[] = [];
+  const settingsPanels: (() => unknown)[] = [];
   let active = true;
   const api = {
     id: 'GhHelper',
@@ -236,6 +245,21 @@ function createHarness(
       const patch = replacement as unknown as Patch;
       patches.set(name, patch);
       return () => patches.delete(name);
+    },
+    settings: {
+      set: (key: string, value: unknown) => {
+        settingsSets.push({ key, value });
+        return Promise.resolve(true);
+      },
+      addTab: () => () => {},
+      openTab: async () => true,
+      panel: (render: () => unknown) => {
+        settingsPanels.push(render);
+        return () => {
+          const index = settingsPanels.indexOf(render);
+          if (index >= 0) settingsPanels.splice(index, 1);
+        };
+      },
     },
     setStyle(css: string | null, key?: string) {
       styles.push({ css, key });
@@ -301,6 +325,8 @@ function createHarness(
     styles,
     fetchCalls,
     storage,
+    settingsSets,
+    settingsPanels,
     render,
     setActive: (next: boolean) => {
       active = next;
@@ -1904,6 +1930,45 @@ test('exposes all badge design options in plugin settings', () => {
     badgeSetting?.options?.map((option) => option.value),
     ['classic', 'approvalMeter', 'ledgerChip', 'miniCard', 'splitTag'],
   );
+});
+
+test('provides a Customize panel with visual badge design dropdown preview', async () => {
+  const harness = createHarness(
+    pullHandler({ state: 'open', merged: false, base: { ref: 'main' }, head: { ref: 'development' } }, []),
+    new Map(),
+    { badgeDesign: 'approvalMeter' },
+  );
+  harness.plugin.start();
+  assert.equal(harness.settingsPanels.length, 1);
+  const renderPanel = harness.settingsPanels[0]!;
+  const panelNode = renderPanel();
+  assert.ok(isReactNode(panelNode));
+  assert.equal(typeof panelNode.type, 'function');
+  const Customize = panelNode.type as (props: Record<string, unknown>) => unknown;
+  const tree = Customize(panelNode.props);
+  assert.ok(isReactNode(tree));
+
+  const select = findByClass(tree, 'slick-gh-helper-customize-select')[0];
+  assert.ok(select);
+  assert.equal(select.type, 'select');
+  assert.equal(select.props.value, 'approvalMeter');
+  const optionNodes = select.children.filter(
+    (child): child is ReactNode => isReactNode(child) && child.type === 'option',
+  );
+  assert.deepEqual(
+    optionNodes.map((option) => option.props.value),
+    ['classic', 'approvalMeter', 'ledgerChip', 'miniCard', 'splitTag'],
+  );
+
+  assert.equal(findByClass(tree, 'slick-gh-helper-badge--design-meter').length, 3);
+  const change = select.props.onChange;
+  assert.equal(typeof change, 'function');
+  if (typeof change !== 'function') assert.fail('select onChange should be a function');
+  change({ target: { value: 'miniCard' } });
+  assert.deepEqual(harness.settingsSets, [{ key: 'badgeDesign', value: 'miniCard' }]);
+
+  await harness.plugin.stop();
+  assert.equal(harness.settingsPanels.length, 0);
 });
 
 test('refetches cached statuses missing sourceBranch for recent messages but not old messages', async () => {

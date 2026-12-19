@@ -39,7 +39,7 @@ export const settings = {
     type: 'select',
     label: 'Badge design',
     description:
-      'Visual style for PR badges in both display modes. Preview each design in mockups/badge-designs/index.html.',
+      'Visual style for PR badges in both display modes. Pick a design here or preview and switch it in the Customize section below.',
     default: 'classic',
     options: [
       { value: 'classic', label: 'Classic pill — repo + status + branch line' },

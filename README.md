@@ -97,7 +97,7 @@ That builds a universal macOS binary with the version embedded, uploads it as a 
   - `Badge below message`: appends a compact pill after the message with `app - 2 approvals`, `app - 1 approval`, `app - 0 approvals`, or `app - merged` (no owner/org or PR number).
   - `Replace PR link with badge`: restyles the rendered PR hyperlink itself into a styled status pill while keeping Slack’s own link click/navigation handling. Slack’s normal link text/icon/color/background is removed, including Slack’s truncated-link chip/background and link icon; works for mrkdwn message text and Block Kit rich-text link elements.
 - Badge labels show the repository name in bold followed by the status. Badge colors: `0 approvals` grayish, `merged` purple, green once approvals reach the target branch threshold, otherwise neutral. By default branches `qa` and `staging` turn green at 1 approval; all other branches need 2. Hover tooltip also uses repo name only. Both badge placements use the same pill styling, status colors, and a small status-colored dot.
-- Optional **Badge design** selects the badge layout for both visual modes: `Classic pill` (existing style), `Approval Meter Pill`, `Monospace Ledger Chip`, `Mini PR Card`, or `Split Status Tag`. All designs keep the same approval thresholds, branch-direction line, and environment branch colors. Open `mockups/badge-designs/index.html` in a browser to compare the designs.
+- Optional **Badge design** selects the badge layout for both visual modes: `Classic pill` (existing style), `Approval Meter Pill`, `Monospace Ledger Chip`, `Mini PR Card`, or `Split Status Tag`. All designs keep the same approval thresholds, branch-direction line, and environment branch colors. Slick's plugin **Customize** section shows a badge design dropdown with a live preview of the selected design.
 - Optional **Show branch direction in badges** adds a smaller `target <- source` line beneath the status and makes the badge slightly taller; it is hidden when branch names are unavailable. Common environment branches are color-coded: `development`/`dev`/`develop` blue, `qa` yellow, `staging` orange, and `prod`/`production`/`master`/`base`/`main` red.
 - Target-branch thresholds are configurable, e.g. `qa, staging, release=3` (bare branch names mean 1 approval; unlisted branches need 2).
 - REST mode uses:
@@ -127,7 +127,7 @@ That builds a universal macOS binary with the version embedded, uploads it as a 
 | --- | --- | --- |
 | Fetch mode | `api` | `api` (GitHub REST), `bridge` (local gh CLI), or `server` (remote batched GraphQL cache server) |
 | Visual mode | `badge` | `badge` (badge below message) or `replaceLink` (replace PR link with styled status badge) |
-| Badge design | `classic` | `classic`, `approvalMeter`, `ledgerChip`, `miniCard`, or `splitTag`; preview options in `mockups/badge-designs/index.html` |
+| Badge design | `classic` | `classic`, `approvalMeter`, `ledgerChip`, `miniCard`, or `splitTag`; interactive preview in Slick's plugin Customize section |
 | Show branch direction in badges | off | Add a smaller `target <- source` branch line beneath the status in each badge (both visual modes) |
 | GitHub token (optional) | empty | API mode: bearer token for private repos/rate limits |
 | Local bridge URL | `http://127.0.0.1:47821` | Bridge mode: Rust bridge address |
