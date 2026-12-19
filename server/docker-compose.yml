@@ -9,6 +9,8 @@ services:
       GH_CONFIG_DIR: /data/gh
     ports:
       - "47822:47822"
+    expose:
+      - '47822'
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:$${GH_HELPER_PORT:-47822}/health"]
       interval: 30s
