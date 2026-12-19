@@ -568,8 +568,12 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
         const cached = await this.readStatusCache(cacheKey);
         if (!this.api.isActive()) return;
         if (cached !== undefined) {
-          if (cached) this.applyFetchedStatus(pr.key, cached, false);
-          return;
+          const needsBranchRefresh =
+            this.showBranches && cached !== null && !cached.sourceBranch;
+          if (!needsBranchRefresh) {
+            if (cached) this.applyFetchedStatus(pr.key, cached, false);
+            return;
+          }
         }
         const status = await this.refreshStatus(pr, cacheKey);
         this.applyFetchedStatus(pr.key, status, false);

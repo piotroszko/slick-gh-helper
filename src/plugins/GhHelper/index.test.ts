@@ -1427,6 +1427,69 @@ test('optionally shows target <- source branch direction under the status in bot
   clearFakeIntervals();
 });
 
+test('refetches cached statuses missing sourceBranch for recent messages but not old messages', async () => {
+  clearFakeIntervals();
+  const staleEntry = {
+    value: { state: 'closed', merged: true, approvals: 0, branch: 'main' },
+    expires: Date.now() + 30 * 24 * 60 * 60 * 1000,
+  };
+  const storage = new Map<string, unknown>([
+    ['cache:pr-status:github.com/acme/app#91|api:anon', staleEntry],
+  ]);
+  const harness = createHarness(
+    githubFetch((path) =>
+      jsonResponse(
+        path.includes('/reviews')
+          ? []
+          : {
+              state: 'closed',
+              merged: true,
+              merged_at: '2026-01-01T00:00:00Z',
+              base: { ref: 'main' },
+              head: { ref: 'feature/foo' },
+            },
+      ),
+    ),
+    storage,
+    { showBranches: true },
+  );
+  harness.plugin.start();
+  const recentMsg = {
+    ts: String(Date.now() / 1000),
+    text: 'https://github.com/acme/app/pull/91',
+  };
+  const attempt = harness.render('MessageText', { msg: recentMsg });
+  attempt.runEffects();
+  await settle();
+  assert.equal(harness.fetchCalls.length, 1);
+  const tree = harness.render('MessageText', { msg: recentMsg });
+  const content = findBadges(tree.badges)[0]!.children[0] as ReactNode;
+  assert.equal((content.children[1] as ReactNode).children[0], 'main <- feature/foo');
+
+  const oldStorage = new Map<string, unknown>([
+    ['cache:pr-status:github.com/acme/app#91|api:anon', staleEntry],
+  ]);
+  const oldHarness = createHarness(
+    () => {
+      throw new Error('old cached messages must not refetch');
+    },
+    oldStorage,
+    { showBranches: true },
+  );
+  oldHarness.plugin.start();
+  const oldMsg = {
+    ts: String((Date.now() - 15 * 24 * 60 * 60 * 1000) / 1000),
+    text: 'https://github.com/acme/app/pull/91',
+  };
+  const oldAttempt = oldHarness.render('MessageText', { msg: oldMsg });
+  oldAttempt.runEffects();
+  await settle();
+  assert.equal(oldHarness.fetchCalls.length, 0);
+  const oldTree = oldHarness.render('MessageText', { msg: oldMsg });
+  assert.equal(findBadges(oldTree.badges)[0]!.children[0], 'app - merged');
+  clearFakeIntervals();
+});
+
 test('ignores messages without configured PR links and does not fetch', async () => {
   const harness = createHarness(() => jsonResponse({ state: 'open', merged: false }));
   harness.plugin.start();

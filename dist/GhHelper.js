@@ -1080,8 +1080,11 @@ var GhHelper = class extends import_slick.SlickPlugin {
         const cached = await this.readStatusCache(cacheKey);
         if (!this.api.isActive()) return;
         if (cached !== void 0) {
-          if (cached) this.applyFetchedStatus(pr.key, cached, false);
-          return;
+          const needsBranchRefresh = this.showBranches && cached !== null && !cached.sourceBranch;
+          if (!needsBranchRefresh) {
+            if (cached) this.applyFetchedStatus(pr.key, cached, false);
+            return;
+          }
         }
         const status2 = await this.refreshStatus(pr, cacheKey);
         this.applyFetchedStatus(pr.key, status2, false);
