@@ -15,6 +15,7 @@ export const settings = {
     options: [
       { value: 'api', label: 'GitHub REST API (no CLI)' },
       { value: 'bridge', label: 'Local gh CLI bridge' },
+      { value: 'server', label: 'Remote GraphQL cache server' },
     ],
   },
   displayMode: {
@@ -48,6 +49,21 @@ export const settings = {
     description: 'Address of the local Rust bridge. Defaults to http://127.0.0.1:47821.',
     default: 'http://127.0.0.1:47821',
     when: { setting: 'mode', is: 'bridge' },
+  },
+  serverUrl: {
+    type: 'text',
+    label: 'Server URL',
+    description:
+      'Base URL of the remote Rust GraphQL cache server, e.g. https://gh-helper.example.com or http://127.0.0.1:47822.',
+    default: 'http://127.0.0.1:47822',
+    when: { setting: 'mode', is: 'server' },
+  },
+  serverToken: {
+    type: 'text',
+    label: 'Server auth token',
+    description: 'Token printed in the server startup logs. Generated and persisted by the server.',
+    default: '',
+    when: { setting: 'mode', is: 'server' },
   },
   statusCacheMinutes: {
     type: 'number',

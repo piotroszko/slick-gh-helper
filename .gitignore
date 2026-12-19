@@ -1,3 +1,5 @@
 node_modules/
 bridge/target/
+server/target/
+server/data/
 .DS_Store

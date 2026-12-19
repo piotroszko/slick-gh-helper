@@ -5,9 +5,11 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:bridge": "cargo build --release --manifest-path bridge/Cargo.toml",
-    "test": "node --experimental-strip-types --test src/plugins/GhHelper/*.test.ts && cargo test --quiet --manifest-path bridge/Cargo.toml",
+    "build:server": "cargo build --release --manifest-path server/Cargo.toml",
+    "test": "node --experimental-strip-types --test src/plugins/GhHelper/*.test.ts && cargo test --quiet --manifest-path bridge/Cargo.toml && cargo test --quiet --manifest-path server/Cargo.toml",
     "test:plugin": "node --experimental-strip-types --test src/plugins/GhHelper/*.test.ts",
     "test:bridge": "cargo test --quiet --manifest-path bridge/Cargo.toml",
+    "test:server": "cargo test --quiet --manifest-path server/Cargo.toml",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

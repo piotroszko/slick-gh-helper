@@ -244,6 +244,8 @@ function createHarness(
     showBranches: false,
     token: '',
     bridgeUrl: 'http://127.0.0.1:47821',
+    serverUrl: 'http://127.0.0.1:47822',
+    serverToken: '',
     statusCacheMinutes: 5,
     hosts: 'github.com',
     ...config,
@@ -896,6 +898,90 @@ test('shows cached badges for old messages without refetching', async () => {
   const oldTree = restarted.render('MessageText', { msg: oldMsg });
   assert.match(String(findBadges(oldTree.badges)[0]!.children[0]), /app - merged/);
   assert.equal(restarted.fetchCalls.length, 0);
+  clearFakeIntervals();
+});
+
+test('server mode batches all PRs in one request and polls the server cache', async () => {
+  clearFakeIntervals();
+  const serverRequests: { prs: { host: string; owner: string; repo: string; number: number }[] }[] = [];
+  const harness = createHarness(
+    (url, init) => {
+      assert.equal(url, 'http://localhost:47822/status');
+      const headers = init?.headers as Record<string, string>;
+      assert.equal(headers.authorization, 'Bearer secret-token');
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        prs: { host: string; owner: string; repo: string; number: number }[];
+      };
+      serverRequests.push(body);
+      const statuses: Record<string, unknown> = {};
+      for (const item of body.prs) {
+        const key = `${item.host}/${item.owner.toLowerCase()}/${item.repo.toLowerCase()}#${item.number}`;
+        statuses[key] = {
+          state: 'open',
+          merged: false,
+          approvals: 2,
+          branch: 'main',
+          sourceBranch: `feature/${item.number}`,
+        };
+      }
+      return jsonResponse({ ok: true, statuses });
+    },
+    new Map(),
+    {
+      mode: 'server',
+      serverUrl: 'http://localhost:47822/',
+      serverToken: 'secret-token',
+      showBranches: true,
+    },
+  );
+  harness.plugin.start();
+  const msg = {
+    ts: String(Date.now() / 1000),
+    text: 'https://github.com/acme/app/pull/120 https://github.com/acme/app/pull/121',
+  };
+  const attempt = harness.render('MessageText', { msg });
+  attempt.runEffects();
+  await settle();
+  assert.equal(serverRequests.length, 1);
+  assert.deepEqual(
+    serverRequests[0]!.prs.map((item) => item.number).sort((a, b) => a - b),
+    [120, 121],
+  );
+  const tree = harness.render('MessageText', { msg });
+  const badges = findBadges(tree.badges);
+  assert.equal(badges.length, 2);
+  for (const [index, number] of [120, 121].entries()) {
+    const content = badges[index]!.children[0] as ReactNode;
+    assert.equal(content.props.className, 'slick-gh-helper-badge-content');
+    assert.equal(
+      (content.children[0] as ReactNode).children[0],
+      'app - 2 approvals',
+    );
+    assert.equal(
+      (content.children[1] as ReactNode).children[0],
+      `main <- feature/${number}`,
+    );
+  }
+  assert.deepEqual(
+    [...fakeIntervals.values()].map((handler) => handler.delay),
+    [20_000],
+  );
+  assert.ok(
+    harness.storage.has('cache:pr-status:github.com/acme/app#120|server'),
+  );
+
+  tickFakeIntervals();
+  await settle();
+  assert.equal(serverRequests.length, 2);
+
+  const oldMsg = {
+    ts: String((Date.now() - 15 * 24 * 60 * 60 * 1000) / 1000),
+    text: 'https://github.com/acme/app/pull/122',
+  };
+  const oldAttempt = harness.render('MessageText', { msg: oldMsg });
+  oldAttempt.runEffects();
+  await settle();
+  assert.equal(serverRequests.length, 2);
   clearFakeIntervals();
 });
 

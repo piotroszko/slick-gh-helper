@@ -1,6 +1,7 @@
 import { SlickPlugin, type SlickFetch, type SlackMessage } from '$slick';
 import { lookupPr } from './bridge.ts';
 import { authMode, fetchPrStatus, type FetchPrResult } from './github.ts';
+import { lookupServerPrs } from './server.ts';
 import * as meta from './meta.ts';
 import {
   DEFAULT_HOSTS,
@@ -34,6 +35,7 @@ type RepoAccess = { account: string | null; checkedAt: number };
 
 const SKIP_TTL_MS = 10 * 60 * 1000;
 const BRIDGE_STATUS_TTL_MS = 2 * 60 * 1000;
+const SERVER_REFRESH_MS = 20 * 1000;
 const HIGH_APPROVAL_REFRESH_MS = 30 * 60 * 1000;
 const MERGED_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MESSAGE_HISTORY_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
@@ -257,6 +259,7 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
   private branchThresholds = parseBranchThresholds(meta.settings.branchThresholds.default);
   private showBranches = false;
   private readonly pending = new Set<string>();
+  private readonly serverPending = new Set<string>();
   private readonly lastCheckedAt = new Map<string, number>();
   private readonly statusMemory = new Map<string, { value: PrStatus | null; expires: number }>();
   private readonly statuses = new this.api.Store<Record<string, PrStatus>>({});
@@ -274,6 +277,13 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
   private usePrLookups(prs: readonly PrRef[], cachedOnly = false) {
     const key = prs.map((pr) => pr.key).join('\n');
     React.useEffect(() => {
+      if (this.config.mode === 'server' && !cachedOnly) {
+        void this.lookupServerBatch(prs);
+        const timer = setInterval(() => {
+          void this.lookupServerBatch(prs);
+        }, this.refreshIntervalMs());
+        return () => clearInterval(timer);
+      }
       for (const pr of prs) void this.lookup(pr, false, cachedOnly);
       if (cachedOnly) return;
       const timer = setInterval(() => {
@@ -379,6 +389,7 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
 
   stop() {
     this.pending.clear();
+    this.serverPending.clear();
     this.lastCheckedAt.clear();
     this.statusMemory.clear();
   }
@@ -450,10 +461,12 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
   }
 
   private backendKey(): string {
+    if (this.config.mode === 'server') return 'server';
     return this.config.mode === 'bridge' ? 'bridge' : `api:${authMode(this.config.token)}`;
   }
 
   private refreshIntervalMs(): number {
+    if (this.config.mode === 'server') return SERVER_REFRESH_MS;
     if (this.config.mode === 'bridge') return BRIDGE_STATUS_TTL_MS;
     const minutes = Number(this.config.statusCacheMinutes);
     return (Number.isFinite(minutes) && minutes > 0 ? minutes : 5) * 60_000;
@@ -544,6 +557,39 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
         delete next[prKey];
         return next;
       });
+    }
+  }
+
+  private async lookupServerBatch(prs: readonly PrRef[]) {
+    if (!this.api.isActive() || !prs.length) return;
+    const key = prs.map((pr) => pr.key).join('\n');
+    if (this.serverPending.has(key)) return;
+    this.serverPending.add(key);
+    try {
+      const result = await lookupServerPrs(
+        this.request,
+        String(this.config.serverUrl ?? ''),
+        String(this.config.serverToken ?? ''),
+        prs,
+      );
+      if (!this.api.isActive() || result.kind !== 'ok') {
+        if (result.kind === 'unavailable') this.log('Server PR lookup failed:', result.message);
+        return;
+      }
+      for (const pr of prs) {
+        const status = result.statuses[pr.key];
+        if (!status) continue;
+        this.applyFetchedStatus(pr.key, status, false);
+        await this.writeStatusCache(`${pr.key}|${this.backendKey()}`, status);
+      }
+    } catch (error) {
+      if (error instanceof LookupCancelled) return;
+      this.log(
+        `Server lookup failed for ${prs.map((pr) => pr.url).join(', ')}:`,
+        error instanceof Error ? error.message : error,
+      );
+    } finally {
+      this.serverPending.delete(key);
     }
   }
 

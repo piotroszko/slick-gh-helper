@@ -104,6 +104,7 @@ That builds a universal macOS binary with the version embedded, uploads it as a 
   - `GET /repos/{owner}/{repo}/pulls/{number}/reviews?per_page=100` (paginated) for approvals.
   - Merged PRs skip the reviews request.
 - Bridge mode gets the same status from `gh api` through the local bridge.
+- Server mode sends all PRs from a message to the remote Rust GraphQL cache server in one authenticated request; the server keeps statuses in memory + SQLite, debounces new PRs for 1 second, refreshes known low-approval open PRs every 20 seconds, 2+ approval PRs every 5 minutes, and never refreshes merged PRs.
 - Approval counts use each reviewer's latest non-comment review state (a later `CHANGES_REQUESTED` or `DISMISSED` removes an earlier approval; duplicate approval by the same reviewer counts once).
 - If a PR is missing or inaccessible (404 / `no-access`), the plugin skips the badge and caches that skip for 10 minutes.
 - Messages older than 2 weeks are not queried: if a status is already cached it is shown, otherwise the message is left untouched (no lookup, no badge or link change).
@@ -123,11 +124,13 @@ That builds a universal macOS binary with the version embedded, uploads it as a 
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| Fetch mode | `api` | `api` (GitHub REST) or `bridge` (local gh CLI) |
+| Fetch mode | `api` | `api` (GitHub REST), `bridge` (local gh CLI), or `server` (remote batched GraphQL cache server) |
 | Visual mode | `badge` | `badge` (badge below message) or `replaceLink` (replace PR link with styled status badge) |
 | Show branch direction in badges | off | Add a smaller `target <- source` branch line beneath the status in each badge (both visual modes) |
 | GitHub token (optional) | empty | API mode: bearer token for private repos/rate limits |
 | Local bridge URL | `http://127.0.0.1:47821` | Bridge mode: Rust bridge address |
+| Server URL | `http://127.0.0.1:47822` | Server mode: base URL of the Rust GraphQL cache server |
+| Server auth token | empty | Server mode: token printed in the server startup logs |
 | PR status cache (minutes) | `5` | REST mode: TTL for non-merged PR statuses with fewer than 2 approvals (bridge uses 2 minutes; 2+ approvals refresh at least every 30 minutes) |
 | Green-review branch thresholds | `qa, staging` | Branches that need fewer approvals for green (optional `branch=count`; unlisted branches need 2) |
 | GitHub hosts | `github.com` | Comma-separated hosts recognized in PR URLs |
@@ -140,16 +143,18 @@ That builds a universal macOS binary with the version embedded, uploads it as a 
 bun install
 bun run build        # rebuilds dist/GhHelper.js
 bun run build:bridge # builds bridge/target/release/slick-gh-bridge
+bun run build:server # builds server/target/release/slick-gh-helper-server
 bun run typecheck
-bun run test         # plugin TS/Node tests + Rust bridge tests
+bun run test         # plugin TS/Node tests + Rust bridge/server tests
 ```
 
 Layout:
 
 - `src/plugins/GhHelper/` — plugin source, helpers, and tests
 - `bridge/` — Rust localhost bridge and its tests
+- `server/` — Docker-ready Rust GraphQL cache server, SQLite store, and deployment docs
 - `scripts/install-bridge-macos.sh` — launchd installer/uninstaller
 - `dist/GhHelper.js` — built single-file plugin committed for Slick's URL installer
 - `scripts/build.mjs` — esbuild wrapper matching Slick's user-plugin format
 
-The tests cover PR URL extraction, approval counting, REST API request/response handling (pagination, merged PRs, tokens, 404s, enterprise hosts, errors), bridge client handling, persistent REST/bridge caches, account hints and negative account caching, renderer message patches (badge and inline-link modes), inline mrkdwn/rich-text link transformation, Rust bridge request validation/account fallback/APPROVAL semantics/HTTP routing, and cancellation handling, all without requiring Slack, a real `gh` install, or network access.
+The tests cover PR URL extraction, approval counting, REST API request/response handling (pagination, merged PRs, tokens, 404s, enterprise hosts, errors), bridge/server client handling, persistent REST/bridge/server caches, account hints and negative account caching, renderer message patches (badge and inline-link modes), inline mrkdwn/rich-text link transformation, Rust bridge request validation/account fallback/APPROVAL semantics/HTTP routing, Rust server GraphQL batching/auth/SQLite/polling behavior, and cancellation handling, all without requiring Slack, a real `gh` install, or network access.

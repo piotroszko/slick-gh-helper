@@ -28,86 +28,34 @@ __export(index_exports, {
 module.exports = __toCommonJS(index_exports);
 var import_slick = require("$slick");
 
-// src/plugins/GhHelper/bridge.ts
+// src/plugins/GhHelper/pr.ts
 var STATUS_STATES = { open: true, closed: true, merged: true };
-function isObject(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function readStatus(value) {
-  if (!isObject(value)) return null;
-  if (typeof value.state !== "string" || STATUS_STATES[value.state] !== true) return null;
-  if (typeof value.merged !== "boolean") return null;
-  if (typeof value.approvals !== "number" || !Number.isInteger(value.approvals) || value.approvals < 0) {
+function parsePrStatus(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const status = value;
+  if (typeof status.state !== "string" || STATUS_STATES[status.state] !== true) return null;
+  if (typeof status.merged !== "boolean") return null;
+  if (typeof status.approvals !== "number" || !Number.isInteger(status.approvals) || status.approvals < 0) {
     return null;
   }
   let branch;
-  if (value.branch !== void 0 && value.branch !== null) {
-    if (typeof value.branch !== "string" || !value.branch.trim()) return null;
-    branch = value.branch.trim();
+  if (status.branch !== void 0 && status.branch !== null) {
+    if (typeof status.branch !== "string" || !status.branch.trim()) return null;
+    branch = status.branch.trim();
   }
   let sourceBranch;
-  if (value.sourceBranch !== void 0 && value.sourceBranch !== null) {
-    if (typeof value.sourceBranch !== "string" || !value.sourceBranch.trim()) return null;
-    sourceBranch = value.sourceBranch.trim();
+  if (status.sourceBranch !== void 0 && status.sourceBranch !== null) {
+    if (typeof status.sourceBranch !== "string" || !status.sourceBranch.trim()) return null;
+    sourceBranch = status.sourceBranch.trim();
   }
   return {
-    state: value.state,
-    merged: value.merged,
-    approvals: value.approvals,
+    state: status.state,
+    merged: status.merged,
+    approvals: status.approvals,
     ...branch ? { branch } : {},
     ...sourceBranch ? { sourceBranch } : {}
   };
 }
-function bridgeEndpoint(baseUrl) {
-  let parsed;
-  try {
-    parsed = new URL(baseUrl.trim());
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-  return `${parsed.href.replace(/\/+$/, "")}/pr`;
-}
-async function lookupPr(fetchFn, baseUrl, request) {
-  const endpoint = bridgeEndpoint(baseUrl);
-  if (!endpoint) return { kind: "unavailable", message: "Invalid bridge URL." };
-  let response;
-  try {
-    response = await fetchFn(endpoint, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(request)
-    });
-  } catch (error) {
-    return {
-      kind: "unavailable",
-      message: error instanceof Error ? error.message : "Bridge request failed."
-    };
-  }
-  let data;
-  try {
-    data = JSON.parse(response.body);
-  } catch {
-    return {
-      kind: "unavailable",
-      message: `Bridge returned HTTP ${response.status} with invalid JSON.`
-    };
-  }
-  if (!isObject(data)) {
-    return { kind: "unavailable", message: `Bridge returned HTTP ${response.status}.` };
-  }
-  if (data.ok === true) {
-    const account = typeof data.account === "string" && data.account ? data.account : null;
-    const status = readStatus(data.status);
-    if (!account || !status) return { kind: "unavailable", message: "Bridge response was malformed." };
-    return { kind: "ok", account, status };
-  }
-  if (data.ok === false && data.reason === "no-access") return { kind: "no-access" };
-  const message = typeof data.message === "string" && data.message ? data.message : typeof data.reason === "string" && data.reason ? data.reason : `Bridge returned HTTP ${response.status}.`;
-  return { kind: "unavailable", message };
-}
-
-// src/plugins/GhHelper/pr.ts
 var DEFAULT_REQUIRED_APPROVALS = 2;
 var DEFAULT_HOSTS = ["github.com"];
 var HOST_RE = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
@@ -283,6 +231,59 @@ function requiredApprovals(branch, thresholds) {
   return thresholds.get(branch.trim()) ?? DEFAULT_REQUIRED_APPROVALS;
 }
 
+// src/plugins/GhHelper/bridge.ts
+function isObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function bridgeEndpoint(baseUrl) {
+  let parsed;
+  try {
+    parsed = new URL(baseUrl.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  return `${parsed.href.replace(/\/+$/, "")}/pr`;
+}
+async function lookupPr(fetchFn, baseUrl, request) {
+  const endpoint = bridgeEndpoint(baseUrl);
+  if (!endpoint) return { kind: "unavailable", message: "Invalid bridge URL." };
+  let response;
+  try {
+    response = await fetchFn(endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(request)
+    });
+  } catch (error) {
+    return {
+      kind: "unavailable",
+      message: error instanceof Error ? error.message : "Bridge request failed."
+    };
+  }
+  let data;
+  try {
+    data = JSON.parse(response.body);
+  } catch {
+    return {
+      kind: "unavailable",
+      message: `Bridge returned HTTP ${response.status} with invalid JSON.`
+    };
+  }
+  if (!isObject(data)) {
+    return { kind: "unavailable", message: `Bridge returned HTTP ${response.status}.` };
+  }
+  if (data.ok === true) {
+    const account = typeof data.account === "string" && data.account ? data.account : null;
+    const status = parsePrStatus(data.status);
+    if (!account || !status) return { kind: "unavailable", message: "Bridge response was malformed." };
+    return { kind: "ok", account, status };
+  }
+  if (data.ok === false && data.reason === "no-access") return { kind: "no-access" };
+  const message = typeof data.message === "string" && data.message ? data.message : typeof data.reason === "string" && data.reason ? data.reason : `Bridge returned HTTP ${response.status}.`;
+  return { kind: "unavailable", message };
+}
+
 // src/plugins/GhHelper/github.ts
 var STATUS_STATES2 = {
   open: "open",
@@ -407,6 +408,82 @@ async function fetchPrStatus(fetchFn, pr, token) {
   return { kind: "ok", status: summarizePull(pull, reviews.reviews) };
 }
 
+// src/plugins/GhHelper/server.ts
+function isObject2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function serverEndpoint(baseUrl) {
+  let parsed;
+  try {
+    parsed = new URL(baseUrl.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  return `${parsed.href.replace(/\/+$/, "")}/status`;
+}
+async function lookupServerPrs(fetchFn, baseUrl, token, prs) {
+  if (!prs.length) return { kind: "ok", statuses: {} };
+  const endpoint = serverEndpoint(baseUrl);
+  if (!endpoint) return { kind: "unavailable", message: "Invalid server URL." };
+  let response;
+  try {
+    response = await fetchFn(endpoint, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${token.trim()}`
+      },
+      body: JSON.stringify({
+        prs: prs.map((pr) => ({
+          host: pr.host,
+          owner: pr.owner,
+          repo: pr.repo,
+          number: pr.number
+        }))
+      })
+    });
+  } catch (error) {
+    return {
+      kind: "unavailable",
+      message: error instanceof Error ? error.message : "Server request failed."
+    };
+  }
+  let data;
+  try {
+    data = JSON.parse(response.body);
+  } catch {
+    return {
+      kind: "unavailable",
+      message: `Server returned HTTP ${response.status} with invalid JSON.`
+    };
+  }
+  if (!isObject2(data)) {
+    return { kind: "unavailable", message: `Server returned HTTP ${response.status}.` };
+  }
+  if (data.ok === true) {
+    if (!isObject2(data.statuses)) {
+      return { kind: "unavailable", message: "Server response was malformed." };
+    }
+    const statuses = {};
+    for (const pr of prs) {
+      const raw = data.statuses[pr.key];
+      if (raw === void 0) continue;
+      const status = parsePrStatus(raw);
+      if (status) statuses[pr.key] = status;
+    }
+    return { kind: "ok", statuses };
+  }
+  if (response.status === 401 || response.status === 403 || data.reason === "unauthorized") {
+    return {
+      kind: "unavailable",
+      message: `Server rejected auth token (HTTP ${response.status}).`
+    };
+  }
+  const message = typeof data.message === "string" && data.message ? data.message : typeof data.reason === "string" && data.reason ? data.reason : `Server returned HTTP ${response.status}.`;
+  return { kind: "unavailable", message };
+}
+
 // src/plugins/GhHelper/meta.ts
 var id = "GhHelper";
 var pluginName = "GitHub PR Helper";
@@ -420,7 +497,8 @@ var settings = {
     default: "api",
     options: [
       { value: "api", label: "GitHub REST API (no CLI)" },
-      { value: "bridge", label: "Local gh CLI bridge" }
+      { value: "bridge", label: "Local gh CLI bridge" },
+      { value: "server", label: "Remote GraphQL cache server" }
     ]
   },
   displayMode: {
@@ -452,6 +530,20 @@ var settings = {
     description: "Address of the local Rust bridge. Defaults to http://127.0.0.1:47821.",
     default: "http://127.0.0.1:47821",
     when: { setting: "mode", is: "bridge" }
+  },
+  serverUrl: {
+    type: "text",
+    label: "Server URL",
+    description: "Base URL of the remote Rust GraphQL cache server, e.g. https://gh-helper.example.com or http://127.0.0.1:47822.",
+    default: "http://127.0.0.1:47822",
+    when: { setting: "mode", is: "server" }
+  },
+  serverToken: {
+    type: "text",
+    label: "Server auth token",
+    description: "Token printed in the server startup logs. Generated and persisted by the server.",
+    default: "",
+    when: { setting: "mode", is: "server" }
   },
   statusCacheMinutes: {
     type: "number",
@@ -638,6 +730,7 @@ function replaceMessageLinks(message, statuses, hosts = DEFAULT_HOSTS) {
 // src/plugins/GhHelper/index.ts
 var SKIP_TTL_MS = 10 * 60 * 1e3;
 var BRIDGE_STATUS_TTL_MS = 2 * 60 * 1e3;
+var SERVER_REFRESH_MS = 20 * 1e3;
 var HIGH_APPROVAL_REFRESH_MS = 30 * 60 * 1e3;
 var MERGED_TTL_MS = 30 * 24 * 60 * 60 * 1e3;
 var MESSAGE_HISTORY_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1e3;
@@ -834,6 +927,7 @@ var GhHelper = class extends import_slick.SlickPlugin {
   branchThresholds = parseBranchThresholds(settings.branchThresholds.default);
   showBranches = false;
   pending = /* @__PURE__ */ new Set();
+  serverPending = /* @__PURE__ */ new Set();
   lastCheckedAt = /* @__PURE__ */ new Map();
   statusMemory = /* @__PURE__ */ new Map();
   statuses = new this.api.Store({});
@@ -849,6 +943,13 @@ var GhHelper = class extends import_slick.SlickPlugin {
   usePrLookups(prs, cachedOnly = false) {
     const key = prs.map((pr) => pr.key).join("\n");
     React.useEffect(() => {
+      if (this.config.mode === "server" && !cachedOnly) {
+        void this.lookupServerBatch(prs);
+        const timer2 = setInterval(() => {
+          void this.lookupServerBatch(prs);
+        }, this.refreshIntervalMs());
+        return () => clearInterval(timer2);
+      }
       for (const pr of prs) void this.lookup(pr, false, cachedOnly);
       if (cachedOnly) return;
       const timer = setInterval(() => {
@@ -926,6 +1027,7 @@ var GhHelper = class extends import_slick.SlickPlugin {
   }
   stop() {
     this.pending.clear();
+    this.serverPending.clear();
     this.lastCheckedAt.clear();
     this.statusMemory.clear();
   }
@@ -982,9 +1084,11 @@ var GhHelper = class extends import_slick.SlickPlugin {
     });
   }
   backendKey() {
+    if (this.config.mode === "server") return "server";
     return this.config.mode === "bridge" ? "bridge" : `api:${authMode(this.config.token)}`;
   }
   refreshIntervalMs() {
+    if (this.config.mode === "server") return SERVER_REFRESH_MS;
     if (this.config.mode === "bridge") return BRIDGE_STATUS_TTL_MS;
     const minutes = Number(this.config.statusCacheMinutes);
     return (Number.isFinite(minutes) && minutes > 0 ? minutes : 5) * 6e4;
@@ -1059,6 +1163,38 @@ var GhHelper = class extends import_slick.SlickPlugin {
         delete next[prKey];
         return next;
       });
+    }
+  }
+  async lookupServerBatch(prs) {
+    if (!this.api.isActive() || !prs.length) return;
+    const key = prs.map((pr) => pr.key).join("\n");
+    if (this.serverPending.has(key)) return;
+    this.serverPending.add(key);
+    try {
+      const result = await lookupServerPrs(
+        this.request,
+        String(this.config.serverUrl ?? ""),
+        String(this.config.serverToken ?? ""),
+        prs
+      );
+      if (!this.api.isActive() || result.kind !== "ok") {
+        if (result.kind === "unavailable") this.log("Server PR lookup failed:", result.message);
+        return;
+      }
+      for (const pr of prs) {
+        const status = result.statuses[pr.key];
+        if (!status) continue;
+        this.applyFetchedStatus(pr.key, status, false);
+        await this.writeStatusCache(`${pr.key}|${this.backendKey()}`, status);
+      }
+    } catch (error) {
+      if (error instanceof LookupCancelled) return;
+      this.log(
+        `Server lookup failed for ${prs.map((pr) => pr.url).join(", ")}:`,
+        error instanceof Error ? error.message : error
+      );
+    } finally {
+      this.serverPending.delete(key);
     }
   }
   async lookup(pr, forceRecheck = false, cachedOnly = false) {
