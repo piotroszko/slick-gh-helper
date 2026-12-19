@@ -8,6 +8,39 @@ export type PrStatus = {
   sourceBranch?: string;
 };
 
+const STATUS_STATES: Record<string, true> = { open: true, closed: true, merged: true };
+
+export function parsePrStatus(value: unknown): PrStatus | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const status = value as Record<string, unknown>;
+  if (typeof status.state !== 'string' || STATUS_STATES[status.state] !== true) return null;
+  if (typeof status.merged !== 'boolean') return null;
+  if (
+    typeof status.approvals !== 'number' ||
+    !Number.isInteger(status.approvals) ||
+    status.approvals < 0
+  ) {
+    return null;
+  }
+  let branch: string | undefined;
+  if (status.branch !== undefined && status.branch !== null) {
+    if (typeof status.branch !== 'string' || !status.branch.trim()) return null;
+    branch = status.branch.trim();
+  }
+  let sourceBranch: string | undefined;
+  if (status.sourceBranch !== undefined && status.sourceBranch !== null) {
+    if (typeof status.sourceBranch !== 'string' || !status.sourceBranch.trim()) return null;
+    sourceBranch = status.sourceBranch.trim();
+  }
+  return {
+    state: status.state as PrStatus['state'],
+    merged: status.merged,
+    approvals: status.approvals,
+    ...(branch ? { branch } : {}),
+    ...(sourceBranch ? { sourceBranch } : {}),
+  };
+}
+
 export const DEFAULT_REQUIRED_APPROVALS = 2;
 
 export type PrRef = {

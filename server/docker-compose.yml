@@ -1,0 +1,16 @@
+services:
+  gh-helper-server:
+    build: .
+    restart: unless-stopped
+    environment:
+      GH_HELPER_BIND: 0.0.0.0
+      GH_HELPER_PORT: "47822"
+      GH_HELPER_DATA_DIR: /data
+      GH_CONFIG_DIR: /data/gh
+    ports:
+      - "47822:47822"
+    volumes:
+      - gh-helper-data:/data
+
+volumes:
+  gh-helper-data:
