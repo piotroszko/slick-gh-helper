@@ -27,6 +27,13 @@ export const settings = {
       { value: 'replaceLink', label: 'Replace PR link with badge' },
     ],
   },
+  showBranches: {
+    type: 'boolean',
+    label: 'Show branch direction in badges',
+    description:
+      'Add the target <- source branch in smaller text beneath the status inside each badge.',
+    default: false,
+  },
   token: {
     type: 'text',
     label: 'GitHub token (optional)',

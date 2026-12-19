@@ -5,6 +5,7 @@ export type PrStatus = {
   merged: boolean;
   approvals: number;
   branch?: string;
+  sourceBranch?: string;
 };
 
 export const DEFAULT_REQUIRED_APPROVALS = 2;

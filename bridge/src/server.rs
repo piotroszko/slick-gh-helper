@@ -176,8 +176,11 @@ fn route(state: &BridgeState, method: &str, path: &str, query: &str, body: &[u8]
                     "merged": status.merged,
                     "approvals": status.approvals
                 });
-                if let Some(branch) = status.branch {
+                if let Some(branch) = status.branch.as_deref() {
                     status_json["branch"] = json!(branch);
+                }
+                if let Some(source_branch) = status.source_branch.as_deref() {
+                    status_json["sourceBranch"] = json!(source_branch);
                 }
                 (
                     200,
@@ -311,7 +314,12 @@ mod tests {
                     );
                 }
                 return out(
-                    json!({"state": "open", "merged": false, "base": {"ref": "staging"}})
+                    json!({
+                        "state": "open",
+                        "merged": false,
+                        "base": {"ref": "staging"},
+                        "head": {"ref": "feature/foo"}
+                    })
                         .to_string(),
                 );
             }
@@ -341,6 +349,7 @@ mod tests {
         assert_eq!(pr_payload["account"], "bob");
         assert_eq!(pr_payload["status"]["approvals"], 1);
         assert_eq!(pr_payload["status"]["branch"], "staging");
+        assert_eq!(pr_payload["status"]["sourceBranch"], "feature/foo");
         let (status, bad_payload) = route(
             &state,
             "POST",

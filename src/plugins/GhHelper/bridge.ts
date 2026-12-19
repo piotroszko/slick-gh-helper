@@ -36,11 +36,17 @@ function readStatus(value: unknown): PrStatus | null {
     if (typeof value.branch !== 'string' || !value.branch.trim()) return null;
     branch = value.branch.trim();
   }
+  let sourceBranch: string | undefined;
+  if (value.sourceBranch !== undefined && value.sourceBranch !== null) {
+    if (typeof value.sourceBranch !== 'string' || !value.sourceBranch.trim()) return null;
+    sourceBranch = value.sourceBranch.trim();
+  }
   return {
     state: value.state as PrStatus['state'],
     merged: value.merged,
     approvals: value.approvals,
     ...(branch ? { branch } : {}),
+    ...(sourceBranch ? { sourceBranch } : {}),
   };
 }
 

@@ -69,10 +69,10 @@ function apiErrorMessage(status: number, body: string): string {
   return `GitHub API returned HTTP ${status}.`;
 }
 
-function pullBaseBranch(pull: Record<string, unknown>): string | undefined {
-  const base = pull.base;
-  if (typeof base !== 'object' || base === null || Array.isArray(base)) return undefined;
-  const ref = (base as Record<string, unknown>).ref;
+function pullRef(pull: Record<string, unknown>, side: 'base' | 'head'): string | undefined {
+  const value = pull[side];
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const ref = (value as Record<string, unknown>).ref;
   return typeof ref === 'string' && ref.trim() ? ref.trim() : undefined;
 }
 
@@ -83,10 +83,15 @@ export function summarizePull(pull: Record<string, unknown>, reviews: readonly u
     (typeof pull.merged_at === 'string' && pull.merged_at !== '') ||
     rawState === 'MERGED';
   const state: PrStatusState = merged ? 'merged' : STATUS_STATES[rawState.toLowerCase()] ?? 'open';
-  const branch = pullBaseBranch(pull);
-  return branch
-    ? { state, merged, approvals: countApprovals(reviews), branch }
-    : { state, merged, approvals: countApprovals(reviews) };
+  const branch = pullRef(pull, 'base');
+  const sourceBranch = pullRef(pull, 'head');
+  return {
+    state,
+    merged,
+    approvals: countApprovals(reviews),
+    ...(branch ? { branch } : {}),
+    ...(sourceBranch ? { sourceBranch } : {}),
+  };
 }
 
 async function fetchReviews(

@@ -82,6 +82,28 @@ const STYLE = `
   background: var(--slick-gh-accent, #9aa4b2);
   box-shadow: 0 0 5px var(--slick-gh-accent, #9aa4b2);
 }
+.slick-gh-helper-badge-content {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  line-height: 1.15;
+}
+.slick-gh-helper-badge-label {
+  line-height: 1.15;
+}
+.slick-gh-helper-badge-branches {
+  margin-top: 1px;
+  font-size: 0.78em;
+  font-weight: 500;
+  line-height: 1.1;
+  opacity: 0.78;
+  white-space: nowrap;
+}
+.slick-gh-helper-badge:has(.slick-gh-helper-badge-content),
+.slick-gh-helper-link-badge:has(.slick-gh-helper-badge-content) {
+  padding: 2px 9px 2px 7px !important;
+}
 .slick-gh-helper-badge--zero,
 .slick-gh-helper-link-badge--zero {
   --slick-gh-border: rgba(128, 128, 128, 0.4);
@@ -166,6 +188,22 @@ function badgeClass(
   return modifier ? `${base} ${base}${modifier}` : base;
 }
 
+function branchDirection(status: PrStatus): string | null {
+  if (!status.branch || !status.sourceBranch) return null;
+  return `${status.branch} <- ${status.sourceBranch}`;
+}
+
+function badgeContent(label: string, status: PrStatus, showBranches: boolean): unknown {
+  const branches = showBranches ? branchDirection(status) : null;
+  if (!branches) return label;
+  return React.createElement(
+    'span',
+    { className: 'slick-gh-helper-badge-content' },
+    React.createElement('span', { className: 'slick-gh-helper-badge-label' }, label),
+    React.createElement('span', { className: 'slick-gh-helper-badge-branches' }, branches),
+  );
+}
+
 class LookupCancelled extends Error {}
 
 function readRepoAccess(value: unknown): RepoAccess | null {
@@ -184,7 +222,8 @@ function parseStoredStatus(value: unknown): PrStatus | null {
     typeof status.merged !== 'boolean' ||
     typeof status.approvals !== 'number' ||
     !Number.isFinite(status.approvals) ||
-    (status.branch !== undefined && typeof status.branch !== 'string')
+    (status.branch !== undefined && typeof status.branch !== 'string') ||
+    (status.sourceBranch !== undefined && typeof status.sourceBranch !== 'string')
   ) {
     return null;
   }
@@ -216,6 +255,7 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
 
   private hosts: readonly string[] = DEFAULT_HOSTS;
   private branchThresholds = parseBranchThresholds(meta.settings.branchThresholds.default);
+  private showBranches = false;
   private readonly pending = new Set<string>();
   private readonly lastCheckedAt = new Map<string, number>();
   private readonly statusMemory = new Map<string, { value: PrStatus | null; expires: number }>();
@@ -268,7 +308,7 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
             rel: 'noopener noreferrer',
             title: `${pr.repo} — ${status.state}, ${status.approvals} approval${status.approvals === 1 ? '' : 's'}`,
           },
-          prLinkLabel(pr, status),
+          badgeContent(prLinkLabel(pr, status), status, this.showBranches),
         ),
       ),
     );
@@ -285,7 +325,7 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
     return React.createElement(props.Original, {
       ...props.linkProps,
       className: badgeClass('slick-gh-helper-link-badge', status, this.branchThresholds),
-      children: prLinkLabel(props.pr, status),
+      children: badgeContent(prLinkLabel(props.pr, status), status, this.showBranches),
       title: `${props.pr.repo} — ${status.state}, ${status.approvals} approval${status.approvals === 1 ? '' : 's'}`,
     });
   };
@@ -327,6 +367,7 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
         ? meta.settings.branchThresholds.default
         : this.config.branchThresholds,
     );
+    this.showBranches = this.config.showBranches === true;
     this.api.setStyle(STYLE, 'badges');
     this.patchRows('MessageText');
     this.patchRows('Blocks');
@@ -489,7 +530,8 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
           existing.state === status.state &&
           existing.merged === status.merged &&
           existing.approvals === status.approvals &&
-          existing.branch === status.branch
+          existing.branch === status.branch &&
+          existing.sourceBranch === status.sourceBranch
         ) {
           return state;
         }

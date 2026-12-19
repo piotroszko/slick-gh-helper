@@ -10,6 +10,7 @@ pub struct PrStatus {
     pub merged: bool,
     pub approvals: usize,
     pub branch: Option<String>,
+    pub source_branch: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -131,11 +132,19 @@ pub fn summarize_pull(pull: &Value, reviews: &[Value]) -> Option<PrStatus> {
         .map(str::trim)
         .filter(|branch| !branch.is_empty())
         .map(str::to_string);
+    let source_branch = object
+        .get("head")
+        .and_then(|head| head.get("ref"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|branch| !branch.is_empty())
+        .map(str::to_string);
     Some(PrStatus {
         state,
         merged,
         approvals: count_approvals(reviews),
         branch,
+        source_branch,
     })
 }
 
@@ -336,14 +345,20 @@ mod tests {
         assert_eq!(count_approvals(&reviews), 3);
         assert_eq!(
             summarize_pull(
-                &json!({"state": "open", "merged": false, "base": {"ref": "qa"}}),
+                &json!({
+                    "state": "open",
+                    "merged": false,
+                    "base": {"ref": "qa"},
+                    "head": {"ref": "feature/foo"}
+                }),
                 &reviews
             ),
             Some(PrStatus {
                 state: "open",
                 merged: false,
                 approvals: 3,
-                branch: Some("qa".to_string())
+                branch: Some("qa".to_string()),
+                source_branch: Some("feature/foo".to_string())
             })
         );
         assert_eq!(
@@ -355,7 +370,8 @@ mod tests {
                 state: "merged",
                 merged: true,
                 approvals: 0,
-                branch: None
+                branch: None,
+                source_branch: None
             })
         );
         assert_eq!(
@@ -364,7 +380,8 @@ mod tests {
                 state: "closed",
                 merged: false,
                 approvals: 0,
-                branch: None
+                branch: None,
+                source_branch: None
             })
         );
     }
@@ -406,7 +423,8 @@ mod tests {
                     state: "open",
                     merged: false,
                     approvals: 2,
-                    branch: None
+                    branch: None,
+                    source_branch: None
                 }
             }
         );
@@ -497,7 +515,8 @@ mod tests {
                     state: "merged",
                     merged: true,
                     approvals: 0,
-                    branch: None
+                    branch: None,
+                    source_branch: None
                 }
             }
         );
@@ -540,7 +559,8 @@ mod tests {
                     state: "open",
                     merged: false,
                     approvals: 101,
-                    branch: None
+                    branch: None,
+                    source_branch: None
                 }
             }
         );

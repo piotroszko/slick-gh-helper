@@ -241,6 +241,7 @@ function createHarness(
     enabled: true,
     mode: 'api',
     displayMode: 'badge',
+    showBranches: false,
     token: '',
     bridgeUrl: 'http://127.0.0.1:47821',
     statusCacheMinutes: 5,
@@ -1352,6 +1353,77 @@ test('replaceLink visual mode unwraps Slack truncated link slugs for PR links wi
 
   const nonPr = renderSlug({ ...slugProps, url: 'https://github.com/acme/app/issues/4' }) as ReactNode;
   assert.equal(nonPr.type, OriginalSlug);
+  clearFakeIntervals();
+});
+
+test('optionally shows target <- source branch direction under the status in both modes', async () => {
+  clearFakeIntervals();
+  const branchFetch = () =>
+    githubFetch((path) =>
+      jsonResponse(
+        path.includes('/reviews')
+          ? [
+              { user: { login: 'alice' }, state: 'APPROVED' },
+              { user: { login: 'bob' }, state: 'APPROVED' },
+            ]
+          : { state: 'open', merged: false, base: { ref: 'main' }, head: { ref: 'feature/foo' } },
+      ),
+    );
+  const msg = { text: 'https://github.com/acme/app/pull/90' };
+
+  const badgeHarness = createHarness(branchFetch(), new Map(), { showBranches: true });
+  badgeHarness.plugin.start();
+  const badgeAttempt = badgeHarness.render('MessageText', { msg });
+  badgeAttempt.runEffects();
+  await settle();
+  const badgeTree = badgeHarness.render('MessageText', { msg });
+  const badge = findBadges(badgeTree.badges)[0]!;
+  const badgeContent = badge.children[0] as ReactNode;
+  assert.equal(badgeContent.props.className, 'slick-gh-helper-badge-content');
+  assert.deepEqual(
+    badgeContent.children.map((child) => ({
+      className: (child as ReactNode).props.className,
+      text: (child as ReactNode).children[0],
+    })),
+    [
+      { className: 'slick-gh-helper-badge-label', text: 'app - 2 approvals' },
+      { className: 'slick-gh-helper-badge-branches', text: 'main <- feature/foo' },
+    ],
+  );
+
+  const defaultHarness = createHarness(branchFetch(), new Map());
+  defaultHarness.plugin.start();
+  const defaultAttempt = defaultHarness.render('MessageText', { msg });
+  defaultAttempt.runEffects();
+  await settle();
+  const defaultTree = defaultHarness.render('MessageText', { msg });
+  assert.equal(findBadges(defaultTree.badges)[0]!.children[0], 'app - 2 approvals');
+
+  const linkHarness = createHarness(branchFetch(), new Map(), {
+    displayMode: 'replaceLink',
+    showBranches: true,
+  });
+  linkHarness.plugin.start();
+  const linkAttempt = linkHarness.render('MessageText', { msg });
+  linkAttempt.runEffects();
+  await settle();
+  const OriginalLink = (props: LinkProps): ReactNode => ({
+    type: 'OriginalLink',
+    props: props as Record<string, unknown>,
+    children: [],
+  });
+  const renderLink = getLinkPatch(linkHarness, 'DraggableMrkdwnLink')(OriginalLink);
+  const linkNode = renderLink({
+    url: 'https://github.com/acme/app/pull/90',
+    href: 'https://github.com/acme/app/pull/90',
+    children: 'old label',
+  });
+  const linkBadge = evaluateNode(linkNode);
+  assert.equal(linkBadge.type, OriginalLink);
+  const linkContent = linkBadge.props.children as ReactNode;
+  assert.equal(linkContent.props.className, 'slick-gh-helper-badge-content');
+  assert.equal((linkContent.children[0] as ReactNode).children[0], 'app - 2 approvals');
+  assert.equal((linkContent.children[1] as ReactNode).children[0], 'main <- feature/foo');
   clearFakeIntervals();
 });
 

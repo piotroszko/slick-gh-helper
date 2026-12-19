@@ -77,6 +77,24 @@ test('summarizePull detects merged and closed PRs', () => {
     merged: true,
     approvals: 0,
   });
+  assert.deepEqual(
+    summarizePull(
+      {
+        state: 'open',
+        merged: false,
+        base: { ref: 'qa' },
+        head: { ref: 'feature/foo' },
+      },
+      [],
+    ),
+    {
+      state: 'open',
+      merged: false,
+      approvals: 0,
+      branch: 'qa',
+      sourceBranch: 'feature/foo',
+    },
+  );
 });
 
 test('fetchPrStatus fetches pull state and reviews anonymously', async () => {
