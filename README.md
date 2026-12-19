@@ -106,11 +106,11 @@ That builds a universal macOS binary with the version embedded, uploads it as a 
 - Approval counts use each reviewer's latest non-comment review state (a later `CHANGES_REQUESTED` or `DISMISSED` removes an earlier approval; duplicate approval by the same reviewer counts once).
 - If a PR is missing or inaccessible (404 / `no-access`), the plugin skips the badge and caches that skip for 10 minutes.
 - Messages older than 2 weeks are not queried: if a status is already cached it is shown, otherwise the message is left untouched (no lookup, no badge or link change).
-- PRs with 2 or more approvals are rechecked at least every 30 minutes instead of the shorter low-approval interval.
-- Caches are persisted through Slick's plugin storage and `Cache`:
+- PRs with 2 or more approvals are rechecked no more often than every 30 minutes instead of the shorter low-approval interval.
+- Caches are persisted through Slick's plugin storage:
   - non-merged PR statuses with fewer than 2 approvals in REST mode: **PR status cache (minutes)**, default 5 minutes;
   - non-merged PR statuses with fewer than 2 approvals in bridge mode: 2 minutes;
-  - PRs with 2 or more approvals: at least 30 minutes (or the REST cache setting if longer);
+  - PRs with 2 or more approvals: a 30-minute minimum between rechecks (or the REST cache setting if longer);
   - merged PRs: 30 days;
   - skipped/404 PRs: 10 minutes;
   - API/bridge/network failures are not cached, so the next lookup retries;

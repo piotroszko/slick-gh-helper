@@ -31,6 +31,7 @@ const BRIDGE_STATUS_TTL_MS = 2 * 60 * 1000;
 const HIGH_APPROVAL_REFRESH_MS = 30 * 60 * 1000;
 const MERGED_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MESSAGE_HISTORY_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+const STATUS_CACHE_MAX_ENTRIES = 1000;
 
 const STYLE = `
 .slick-gh-helper-badges {
@@ -144,6 +145,21 @@ function readRepoAccess(value: unknown): RepoAccess | null {
   return { account: record.account, checkedAt: record.checkedAt };
 }
 
+function parseStoredStatus(value: unknown): PrStatus | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const status = value as Record<string, unknown>;
+  if (
+    (status.state !== 'open' && status.state !== 'closed' && status.state !== 'merged') ||
+    typeof status.merged !== 'boolean' ||
+    typeof status.approvals !== 'number' ||
+    !Number.isFinite(status.approvals) ||
+    (status.branch !== undefined && typeof status.branch !== 'string')
+  ) {
+    return null;
+  }
+  return value as PrStatus;
+}
+
 function messageTimestampMs(message: SlackMessage): number | null {
   const raw = message.ts;
   let value: number;
@@ -170,12 +186,9 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
   private hosts: readonly string[] = DEFAULT_HOSTS;
   private branchThresholds = parseBranchThresholds(meta.settings.branchThresholds.default);
   private readonly pending = new Set<string>();
+  private readonly lastCheckedAt = new Map<string, number>();
+  private readonly statusMemory = new Map<string, { value: PrStatus | null; expires: number }>();
   private readonly statuses = new this.api.Store<Record<string, PrStatus>>({});
-  private readonly prCache = this.api.Cache<PrStatus | null>(
-    'pr-status',
-    (status) => this.statusTtlMs(status),
-    1000,
-  );
 
   private readonly request: SlickFetch = async (url, init) => {
     try {
@@ -281,6 +294,8 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
 
   stop() {
     this.pending.clear();
+    this.lastCheckedAt.clear();
+    this.statusMemory.clear();
   }
 
   private patchRows(name: 'MessageText' | 'Blocks') {
@@ -348,66 +363,129 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
     return this.refreshIntervalMs();
   }
 
-  private async readCachedStatus(cacheKey: string): Promise<PrStatus | null> {
-    const memory = this.prCache.peek(cacheKey);
-    if (memory !== undefined) return memory;
+  private rememberStatusCache(
+    cacheKey: string,
+    entry: { value: PrStatus | null; expires: number },
+  ) {
+    this.statusMemory.delete(cacheKey);
+    this.statusMemory.set(cacheKey, entry);
+    for (const oldest of this.statusMemory.keys()) {
+      if (this.statusMemory.size <= STATUS_CACHE_MAX_ENTRIES) break;
+      this.statusMemory.delete(oldest);
+    }
+  }
+
+  private async readStatusCache(cacheKey: string): Promise<PrStatus | null | undefined> {
+    const now = Date.now();
+    const memory = this.statusMemory.get(cacheKey);
+    if (memory) {
+      if (memory.expires > now) return memory.value;
+      this.statusMemory.delete(cacheKey);
+    }
     const stored = await this.api.storage.get<unknown>(`cache:pr-status:${cacheKey}`, null);
-    if (!this.api.isActive()) return null;
-    if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) return null;
+    if (!this.api.isActive()) return undefined;
+    if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) return undefined;
     const entry = stored as Record<string, unknown>;
-    if (typeof entry.expires !== 'number' || entry.expires <= Date.now()) return null;
-    const value = entry.value;
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-    const status = value as Record<string, unknown>;
-    if (
-      (status.state !== 'open' && status.state !== 'closed' && status.state !== 'merged') ||
-      typeof status.merged !== 'boolean' ||
-      typeof status.approvals !== 'number' ||
-      !Number.isFinite(status.approvals)
-    ) {
+    if (typeof entry.expires !== 'number' || entry.expires <= Date.now()) return undefined;
+    if (entry.value === null) {
+      this.rememberStatusCache(cacheKey, { value: null, expires: entry.expires });
       return null;
     }
-    return value as PrStatus;
+    const status = parseStoredStatus(entry.value);
+    if (!status) return undefined;
+    this.rememberStatusCache(cacheKey, { value: status, expires: entry.expires });
+    return status;
+  }
+
+  private async writeStatusCache(cacheKey: string, status: PrStatus | null) {
+    const entry = { value: status, expires: Date.now() + this.statusTtlMs(status) };
+    this.rememberStatusCache(cacheKey, entry);
+    try {
+      await this.api.storage.set(`cache:pr-status:${cacheKey}`, entry);
+    } catch (error) {
+      this.log(
+        `Failed to persist PR status cache for ${cacheKey}:`,
+        error instanceof Error ? error.message : error,
+      );
+    }
+  }
+
+  private async refreshStatus(pr: PrRef, cacheKey: string): Promise<PrStatus | null> {
+    const status = await this.fetchStatus(pr);
+    this.lastCheckedAt.set(cacheKey, Date.now());
+    await this.writeStatusCache(cacheKey, status);
+    return status;
+  }
+
+  private applyFetchedStatus(prKey: string, status: PrStatus | null, forceRecheck: boolean) {
+    if (!this.api.isActive()) return;
+    if (status) {
+      this.statuses.update((state) => {
+        const existing = state[prKey];
+        if (
+          existing &&
+          existing.state === status.state &&
+          existing.merged === status.merged &&
+          existing.approvals === status.approvals &&
+          existing.branch === status.branch
+        ) {
+          return state;
+        }
+        return { ...state, [prKey]: status };
+      });
+    } else if (forceRecheck) {
+      this.statuses.update((state) => {
+        if (!(prKey in state)) return state;
+        const next = { ...state };
+        delete next[prKey];
+        return next;
+      });
+    }
   }
 
   private async lookup(pr: PrRef, forceRecheck = false, cachedOnly = false) {
     if (!this.api.isActive()) return;
     const current = this.statuses.get()[pr.key];
     if (forceRecheck ? !current || current.merged : current) return;
+    const cacheKey = `${pr.key}|${this.backendKey()}`;
+
+    if (cachedOnly) {
+      const cached = await this.readStatusCache(cacheKey);
+      if (!this.api.isActive() || !cached) return;
+      if (this.statuses.get()[pr.key]) return;
+      this.statuses.update((state) => ({ ...state, [pr.key]: cached }));
+      return;
+    }
+
     if (this.pending.has(pr.key)) return;
     this.pending.add(pr.key);
     try {
-      const cacheKey = `${pr.key}|${this.backendKey()}`;
-      if (cachedOnly) {
-        const status = await this.readCachedStatus(cacheKey);
-        if (!this.api.isActive() || !status) return;
-        this.statuses.update((state) => ({ ...state, [pr.key]: status }));
+      if (!forceRecheck) {
+        const cached = await this.readStatusCache(cacheKey);
+        if (!this.api.isActive()) return;
+        if (cached !== undefined) {
+          if (cached) this.applyFetchedStatus(pr.key, cached, false);
+          return;
+        }
+        const status = await this.refreshStatus(pr, cacheKey);
+        this.applyFetchedStatus(pr.key, status, false);
         return;
       }
-      const status = await this.prCache.get(cacheKey, () => this.fetchStatus(pr));
-      if (!this.api.isActive()) return;
-      if (status) {
-        this.statuses.update((state) => {
-          const existing = state[pr.key];
-          if (
-            existing &&
-            existing.state === status.state &&
-            existing.merged === status.merged &&
-            existing.approvals === status.approvals &&
-            existing.branch === status.branch
-          ) {
-            return state;
-          }
-          return { ...state, [pr.key]: status };
-        });
-      } else if (forceRecheck) {
-        this.statuses.update((state) => {
-          if (!(pr.key in state)) return state;
-          const next = { ...state };
-          delete next[pr.key];
-          return next;
-        });
+
+      if (current.approvals >= 2) {
+        const checkedAt = this.lastCheckedAt.get(cacheKey);
+        const cooldown = Math.max(HIGH_APPROVAL_REFRESH_MS, this.refreshIntervalMs());
+        if (checkedAt !== undefined) {
+          if (Date.now() - checkedAt < cooldown) return;
+        } else {
+          const cached = await this.readStatusCache(cacheKey);
+          if (!this.api.isActive()) return;
+          if (cached !== undefined) return;
+        }
       }
+
+      const status = await this.refreshStatus(pr, cacheKey);
+      this.applyFetchedStatus(pr.key, status, true);
     } catch (error) {
       if (error instanceof LookupCancelled) return;
       this.log(`PR lookup failed for ${pr.url}:`, error instanceof Error ? error.message : error);

@@ -654,6 +654,9 @@ test('bridge mode refreshes low-approval badges every 2 minutes and 2+ approval 
       number?: number;
     };
     assert.equal(lastBody.number, 80);
+    const highEntry = storage.get('cache:pr-status:github.com/acme/app#80|bridge');
+    const highTtl = Number(storedField(highEntry, 'expires')) - now;
+    assert.ok(highTtl > 1_790_000 && highTtl <= 1_800_000, `expected ~30min high-approval TTL, got ${highTtl}`);
 
     now += 120_000;
     tickFakeIntervals();
@@ -672,6 +675,137 @@ test('bridge mode refreshes low-approval badges every 2 minutes and 2+ approval 
     Date.now = realNow;
     clearFakeIntervals();
   }
+});
+
+test('bridge mode refreshes low-approval badges immediately on the first timer tick after a slow fetch', async () => {
+  clearFakeIntervals();
+  const realNow = Date.now;
+  const start = 1_700_000_000_000;
+  let now = start;
+  Date.now = () => now;
+  try {
+    let fetches = 0;
+    const harness = createHarness(
+      () => {
+        fetches++;
+        return jsonResponse({
+          ok: true,
+          account: 'alice',
+          status: { state: 'open', merged: false, approvals: 0 },
+        });
+      },
+      new Map(),
+      { mode: 'bridge' },
+    );
+    harness.plugin.start();
+    const msg = { text: 'https://github.com/acme/app/pull/82' };
+    const initial = harness.render('MessageText', { msg });
+    initial.runEffects();
+    now += 500;
+    await settle();
+    assert.equal(fetches, 1);
+    const key = 'cache:pr-status:github.com/acme/app#82|bridge';
+    const initialTtl = Number(storedField(harness.storage.get(key), 'expires')) - now;
+    assert.ok(initialTtl > 110_000 && initialTtl <= 120_000, `expected ~2min TTL, got ${initialTtl}`);
+
+    now = start + 120_000;
+    tickFakeIntervals();
+    await settle();
+    assert.equal(fetches, 2, 'first tick must refresh instead of hitting a cache that expires 500ms later');
+    const refreshedTtl = Number(storedField(harness.storage.get(key), 'expires')) - now;
+    assert.ok(refreshedTtl > 110_000 && refreshedTtl <= 120_000, `expected ~2min refreshed TTL, got ${refreshedTtl}`);
+
+    now = start + 240_000;
+    tickFakeIntervals();
+    await settle();
+    assert.equal(fetches, 3);
+  } finally {
+    Date.now = realNow;
+    clearFakeIntervals();
+  }
+});
+
+test('cached high-approval statuses respect the 30-minute cooldown after restart', async () => {
+  clearFakeIntervals();
+  const realNow = Date.now;
+  const start = 1_700_000_000_000;
+  let now = start;
+  Date.now = () => now;
+  try {
+    const storage = new Map<string, unknown>();
+    const highStatus = {
+      ok: true,
+      account: 'alice',
+      status: { state: 'open', merged: false, approvals: 2 },
+    };
+    const first = createHarness(() => jsonResponse(highStatus), storage, { mode: 'bridge' });
+    first.plugin.start();
+    const msg = { text: 'https://github.com/acme/app/pull/83' };
+    const firstAttempt = first.render('MessageText', { msg });
+    firstAttempt.runEffects();
+    await settle();
+    assert.equal(first.fetchCalls.length, 1);
+    clearFakeIntervals();
+    first.plugin.stop();
+
+    let restartedFetches = 0;
+    const restarted = createHarness(
+      () => {
+        restartedFetches++;
+        return jsonResponse(highStatus);
+      },
+      storage,
+      { mode: 'bridge' },
+    );
+    restarted.plugin.start();
+    const cachedAttempt = restarted.render('MessageText', { msg });
+    cachedAttempt.runEffects();
+    await settle();
+    assert.equal(restartedFetches, 0);
+
+    now = start + 30 * 60_000 - 1;
+    tickFakeIntervals();
+    await settle();
+    assert.equal(restartedFetches, 0, 'fresh persisted high-approval cache must suppress refresh');
+
+    now = start + 30 * 60_000 + 1;
+    tickFakeIntervals();
+    await settle();
+    assert.equal(restartedFetches, 1, 'expired high-approval cache must refresh');
+
+    now += 120_000;
+    tickFakeIntervals();
+    await settle();
+    assert.equal(restartedFetches, 1, 'refresh timestamp must enforce 30-minute cooldown');
+  } finally {
+    Date.now = realNow;
+    clearFakeIntervals();
+  }
+});
+
+test('old cached-only lookups do not block recent lookups for the same PR', async () => {
+  clearFakeIntervals();
+  const harness = createHarness(pullHandler({ state: 'open', merged: false }, []));
+  harness.plugin.start();
+  const oldMsg = {
+    ts: String((Date.now() - 15 * 24 * 60 * 60 * 1000) / 1000),
+    text: 'https://github.com/acme/app/pull/85',
+  };
+  const recentMsg = {
+    ts: String(Date.now() / 1000),
+    text: 'https://github.com/acme/app/pull/85',
+  };
+  const oldAttempt = harness.render('MessageText', { msg: oldMsg });
+  oldAttempt.runEffects();
+  const recentAttempt = harness.render('MessageText', { msg: recentMsg });
+  recentAttempt.runEffects();
+  await settle();
+  const recentTree = harness.render('MessageText', { msg: recentMsg });
+  const badges = findBadges(recentTree.badges);
+  assert.equal(badges.length, 1);
+  assert.match(String(badges[0]!.children[0]), /app - 0 approvals/);
+  assert.equal(harness.fetchCalls.length, 2);
+  clearFakeIntervals();
 });
 
 test('skips uncached lookups for messages older than 2 weeks', async () => {
