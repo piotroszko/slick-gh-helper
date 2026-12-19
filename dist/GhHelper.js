@@ -1,4 +1,4 @@
-// slick-plugin {"id":"GhHelper","name":"GitHub PR Helper","description":"Shows approval counts and merged status for GitHub pull request links in Slack messages."}
+// slick-plugin {"id":"GhHelper","name":"GitHub PR Helper","description":"Shows approval counts and merged status for GitHub pull request links in Slack messages as a badge or inline link text."}
 (globalThis.__slickPlugins ??= []).push((require) => {
 var module = { exports: {} }, exports = module.exports;
 "use strict";
@@ -144,17 +144,36 @@ function makeRef(hostRaw, owner, repo, numberRaw, hosts) {
     repoKey: `${host}/${ownerKey}/${repoKeyPart}`
   };
 }
+function parsePrUrl(raw, hosts = DEFAULT_HOSTS) {
+  const match = /^https?:\/\/([a-z0-9.-]+)\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)(?:[/?#]\S*)?$/i.exec(
+    raw.trim()
+  );
+  if (!match) return null;
+  return makeRef(match[1], match[2], match[3], match[4], hosts);
+}
+function findPrUrlMatches(text, hosts = DEFAULT_HOSTS) {
+  const matches = [];
+  const regex = new RegExp(PR_URL_RE.source, PR_URL_RE.flags);
+  let match;
+  while (match = regex.exec(text)) {
+    const ref = makeRef(match[1], match[2], match[3], match[4], hosts);
+    if (!ref) continue;
+    matches.push({
+      start: match.index,
+      end: match.index + match[0].length,
+      text: match[0],
+      ref
+    });
+  }
+  return matches;
+}
 function extractPrRefsFromText(text, hosts = DEFAULT_HOSTS) {
   const refs = [];
   const seen = /* @__PURE__ */ new Set();
-  PR_URL_RE.lastIndex = 0;
-  let match;
-  while (match = PR_URL_RE.exec(text)) {
-    const ref = makeRef(match[1], match[2], match[3], match[4], hosts);
-    if (ref && !seen.has(ref.key)) {
-      seen.add(ref.key);
-      refs.push(ref);
-    }
+  for (const match of findPrUrlMatches(text, hosts)) {
+    if (seen.has(match.ref.key)) continue;
+    seen.add(match.ref.key);
+    refs.push(match.ref);
   }
   return refs;
 }
@@ -229,6 +248,9 @@ function countApprovals(reviews) {
 function formatPrStatus(status) {
   if (status.merged) return "merged";
   return `${status.approvals} ${status.approvals === 1 ? "approval" : "approvals"}`;
+}
+function prLinkLabel(pr, status) {
+  return `${pr.repo} - ${formatPrStatus(status)}`;
 }
 function parseBranchThresholds(value) {
   const thresholds = /* @__PURE__ */ new Map();
@@ -375,7 +397,7 @@ async function fetchPrStatus(fetchFn, pr, token) {
 // src/plugins/GhHelper/meta.ts
 var id = "GhHelper";
 var pluginName = "GitHub PR Helper";
-var description = "Shows approval counts and merged status for GitHub pull request links in Slack messages.";
+var description = "Shows approval counts and merged status for GitHub pull request links in Slack messages as a badge or inline link text.";
 var defaultEnabled = false;
 var settings = {
   mode: {
@@ -386,6 +408,16 @@ var settings = {
     options: [
       { value: "api", label: "GitHub REST API (no CLI)" },
       { value: "bridge", label: "Local gh CLI bridge" }
+    ]
+  },
+  displayMode: {
+    type: "select",
+    label: "Visual mode",
+    description: "Show a badge below the message or replace PR link text with the status.",
+    default: "badge",
+    options: [
+      { value: "badge", label: "Badge below message" },
+      { value: "replaceLink", label: "Replace PR link text" }
     ]
   },
   token: {
@@ -423,6 +455,166 @@ var settings = {
     default: "github.com"
   }
 };
+
+// src/plugins/GhHelper/replace.ts
+var MRKDWN_TEXT_KEYS = { text: true, pretext: true, value: true };
+var LITERAL_TYPES = { text: true, plain_text: true };
+var TARGET_KEYS = {
+  url: true,
+  href: true,
+  title_link: true,
+  image_url: true,
+  thumb_url: true
+};
+function statusForUrl(url, statuses, hosts) {
+  const ref = parsePrUrl(url, hosts);
+  if (!ref) return null;
+  const status = statuses[ref.key];
+  return status ? { ref, status } : null;
+}
+function replaceMrkdwnSegment(segment, statuses, hosts) {
+  const matches = findPrUrlMatches(segment, hosts);
+  if (!matches.length) return segment;
+  let out = "";
+  let last = 0;
+  for (const match of matches) {
+    const status = statuses[match.ref.key];
+    if (!status) continue;
+    out += segment.slice(last, match.start);
+    out += `<${match.text}|${prLinkLabel(match.ref, status)}>`;
+    last = match.end;
+  }
+  if (last === 0) return segment;
+  return out + segment.slice(last);
+}
+function replaceMrkdwnToken(token, statuses, hosts) {
+  const inner = token.slice(1, -1);
+  const bar = inner.indexOf("|");
+  const target = bar === -1 ? inner : inner.slice(0, bar);
+  const entry = statusForUrl(target, statuses, hosts);
+  if (!entry) return token;
+  return `<${target}|${prLinkLabel(entry.ref, entry.status)}>`;
+}
+function replaceMrkdwnLinks(text, statuses, hosts = DEFAULT_HOSTS) {
+  let out = "";
+  let last = 0;
+  const tokenRe = /<[^<>\n]*>/g;
+  let match;
+  while (match = tokenRe.exec(text)) {
+    const index = match.index;
+    out += replaceMrkdwnSegment(text.slice(last, index), statuses, hosts);
+    out += replaceMrkdwnToken(match[0], statuses, hosts);
+    last = index + match[0].length;
+  }
+  out += replaceMrkdwnSegment(text.slice(last), statuses, hosts);
+  return out;
+}
+function replaceValue(value, statuses, hosts) {
+  if (Array.isArray(value)) return replaceArray(value, statuses, hosts);
+  if (typeof value !== "object" || value === null) return value;
+  const object = value;
+  if (object.type === "link" && typeof object.url === "string") {
+    const entry = statusForUrl(object.url, statuses, hosts);
+    if (!entry) return value;
+    const label = prLinkLabel(entry.ref, entry.status);
+    if (object.text === label) return value;
+    return { ...object, text: label };
+  }
+  if (typeof object.type === "string" && LITERAL_TYPES[object.type] === true) return value;
+  if (object.type === "mrkdwn" && typeof object.text === "string") {
+    const text = replaceMrkdwnLinks(object.text, statuses, hosts);
+    if (text === object.text) return value;
+    return { ...object, text };
+  }
+  let next = null;
+  if (typeof object.title_link === "string" && typeof object.title === "string") {
+    const entry = statusForUrl(object.title_link, statuses, hosts);
+    if (entry) {
+      const label = prLinkLabel(entry.ref, entry.status);
+      if (object.title !== label) next = { ...object, title: label };
+    }
+  }
+  for (const [key, item] of Object.entries(object)) {
+    if (TARGET_KEYS[key] === true) continue;
+    if (typeof item === "string") {
+      if (MRKDWN_TEXT_KEYS[key] !== true) continue;
+      const out2 = replaceMrkdwnLinks(item, statuses, hosts);
+      if (out2 !== item) {
+        next ??= { ...object };
+        next[key] = out2;
+      }
+      continue;
+    }
+    const out = replaceValue(item, statuses, hosts);
+    if (out !== item) {
+      next ??= { ...object };
+      next[key] = out;
+    }
+  }
+  return next ?? value;
+}
+function replaceArray(items, statuses, hosts) {
+  let changed = false;
+  const out = [];
+  for (const item of items) {
+    if (typeof item === "object" && item !== null && !Array.isArray(item)) {
+      const element = item;
+      if (element.type === "text" && typeof element.text === "string") {
+        const matches = findPrUrlMatches(element.text, hosts).filter(
+          (match) => statuses[match.ref.key] !== void 0
+        );
+        if (matches.length) {
+          changed = true;
+          let last = 0;
+          for (const match of matches) {
+            if (match.start > last) {
+              out.push({ ...element, text: element.text.slice(last, match.start) });
+            }
+            const status = statuses[match.ref.key];
+            out.push({
+              type: "link",
+              url: match.text,
+              text: prLinkLabel(match.ref, status)
+            });
+            last = match.end;
+          }
+          if (last < element.text.length) {
+            out.push({ ...element, text: element.text.slice(last) });
+          }
+          continue;
+        }
+      }
+    }
+    const next = replaceValue(item, statuses, hosts);
+    if (next !== item) changed = true;
+    out.push(next);
+  }
+  return changed ? out : items;
+}
+function replaceMessageLinks(message, statuses, hosts = DEFAULT_HOSTS) {
+  const fields = {};
+  for (const field of ["text", "pretext"]) {
+    const value = message[field];
+    if (typeof value !== "string") continue;
+    const out = replaceMrkdwnLinks(value, statuses, hosts);
+    if (out !== value) fields[field] = out;
+  }
+  for (const field of [
+    "blocks",
+    "blocksProcessed",
+    "attachments",
+    "extracts",
+    "blocks_extracts",
+    "blocks_extracts_typed"
+  ]) {
+    if (!(field in message)) continue;
+    const value = message[field];
+    const out = replaceValue(value, statuses, hosts);
+    if (out !== value) fields[field] = out;
+  }
+  if (Object.keys(fields).length === 0) return message;
+  return { ...message, ...fields };
+}
 
 // src/plugins/GhHelper/index.ts
 var SKIP_TTL_MS = 10 * 60 * 1e3;
@@ -509,16 +701,19 @@ var GhHelper = class extends import_slick.SlickPlugin {
       return { status: response.status, body: await response.text() };
     }
   };
-  Badges = (props) => {
-    const statuses = this.statuses.use();
-    const key = props.prs.map((pr) => pr.key).join("\n");
+  usePrLookups(prs) {
+    const key = prs.map((pr) => pr.key).join("\n");
     React.useEffect(() => {
-      for (const pr of props.prs) void this.lookup(pr);
+      for (const pr of prs) void this.lookup(pr);
       const timer = setInterval(() => {
-        for (const pr of props.prs) void this.lookup(pr, true);
+        for (const pr of prs) void this.lookup(pr, true);
       }, this.refreshIntervalMs());
       return () => clearInterval(timer);
     }, [key]);
+  }
+  Badges = (props) => {
+    const statuses = this.statuses.use();
+    this.usePrLookups(props.prs);
     const items = [];
     for (const pr of props.prs) {
       const status = statuses[pr.key];
@@ -539,10 +734,17 @@ var GhHelper = class extends import_slick.SlickPlugin {
             rel: "noopener noreferrer",
             title: `${pr.repo} \u2014 ${status.state}, ${status.approvals} approval${status.approvals === 1 ? "" : "s"}`
           },
-          `${pr.repo} - ${formatPrStatus(status)}`
+          prLinkLabel(pr, status)
         )
       )
     );
+  };
+  RenderedMessage = (props) => {
+    const statuses = this.statuses.use();
+    this.usePrLookups(props.prs);
+    const replaced = replaceMessageLinks(props.message, statuses, this.hosts);
+    const rowProps = replaced === props.message ? props.rowProps : { ...props.rowProps, [props.propKey]: replaced };
+    return React.createElement(props.Original, rowProps);
   };
   start() {
     this.hosts = parseHosts(this.config.hosts);
@@ -561,8 +763,19 @@ var GhHelper = class extends import_slick.SlickPlugin {
       const message = props.msg ?? props.message;
       const hasBlocks = Array.isArray(message?.blocks) && message.blocks.length > 0;
       if (name === "Blocks" !== hasBlocks) return React.createElement(Original, props);
-      const prs = message ? collectPrRefs(message, this.hosts) : [];
+      if (!message) return React.createElement(Original, props);
+      const prs = collectPrRefs(message, this.hosts);
       if (!prs.length) return React.createElement(Original, props);
+      if (this.config.displayMode === "replaceLink") {
+        const propKey = props.msg !== void 0 && props.msg !== null ? "msg" : "message";
+        return React.createElement(this.RenderedMessage, {
+          Original,
+          rowProps: props,
+          message,
+          prs,
+          propKey
+        });
+      }
       return React.createElement(
         React.Fragment,
         null,

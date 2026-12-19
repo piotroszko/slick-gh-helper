@@ -97,20 +97,43 @@ export function parsePrUrl(raw: string, hosts: readonly string[] = DEFAULT_HOSTS
   return makeRef(match[1]!, match[2]!, match[3]!, match[4]!, hosts);
 }
 
+export type PrUrlMatch = {
+  start: number;
+  end: number;
+  text: string;
+  ref: PrRef;
+};
+
+export function findPrUrlMatches(
+  text: string,
+  hosts: readonly string[] = DEFAULT_HOSTS,
+): PrUrlMatch[] {
+  const matches: PrUrlMatch[] = [];
+  const regex = new RegExp(PR_URL_RE.source, PR_URL_RE.flags);
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text))) {
+    const ref = makeRef(match[1]!, match[2]!, match[3]!, match[4]!, hosts);
+    if (!ref) continue;
+    matches.push({
+      start: match.index,
+      end: match.index + match[0].length,
+      text: match[0],
+      ref,
+    });
+  }
+  return matches;
+}
+
 export function extractPrRefsFromText(
   text: string,
   hosts: readonly string[] = DEFAULT_HOSTS,
 ): PrRef[] {
   const refs: PrRef[] = [];
   const seen = new Set<string>();
-  PR_URL_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = PR_URL_RE.exec(text))) {
-    const ref = makeRef(match[1]!, match[2]!, match[3]!, match[4]!, hosts);
-    if (ref && !seen.has(ref.key)) {
-      seen.add(ref.key);
-      refs.push(ref);
-    }
+  for (const match of findPrUrlMatches(text, hosts)) {
+    if (seen.has(match.ref.key)) continue;
+    seen.add(match.ref.key);
+    refs.push(match.ref);
   }
   return refs;
 }
@@ -198,6 +221,10 @@ export function countApprovals(reviews: readonly unknown[]): number {
 export function formatPrStatus(status: PrStatus): string {
   if (status.merged) return 'merged';
   return `${status.approvals} ${status.approvals === 1 ? 'approval' : 'approvals'}`;
+}
+
+export function prLinkLabel(pr: PrRef, status: PrStatus): string {
+  return `${pr.repo} - ${formatPrStatus(status)}`;
 }
 
 export function parseBranchThresholds(value: unknown): Map<string, number> {

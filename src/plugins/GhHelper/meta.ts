@@ -3,7 +3,7 @@ import type { SettingsSchema } from '$slick';
 export const id = 'GhHelper';
 export const pluginName = 'GitHub PR Helper';
 export const description =
-  'Shows approval counts and merged status for GitHub pull request links in Slack messages.';
+  'Shows approval counts and merged status for GitHub pull request links in Slack messages as a badge or inline link text.';
 export const defaultEnabled = false;
 
 export const settings = {
@@ -15,6 +15,16 @@ export const settings = {
     options: [
       { value: 'api', label: 'GitHub REST API (no CLI)' },
       { value: 'bridge', label: 'Local gh CLI bridge' },
+    ],
+  },
+  displayMode: {
+    type: 'select',
+    label: 'Visual mode',
+    description: 'Show a badge below the message or replace PR link text with the status.',
+    default: 'badge',
+    options: [
+      { value: 'badge', label: 'Badge below message' },
+      { value: 'replaceLink', label: 'Replace PR link text' },
     ],
   },
   token: {

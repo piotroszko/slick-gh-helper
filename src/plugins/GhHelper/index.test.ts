@@ -233,6 +233,7 @@ function createHarness(
   const plugin = new GhHelper(api, {
     enabled: true,
     mode: 'api',
+    displayMode: 'badge',
     token: '',
     bridgeUrl: 'http://127.0.0.1:47821',
     statusCacheMinutes: 5,
@@ -251,8 +252,17 @@ function createHarness(
     });
     const wrapped = patch(Original);
     const tree = wrapped(props);
+    const runEffects = () => {
+      for (const effect of [...reactEffects]) effect();
+      reactEffects.length = 0;
+    };
     if (tree.type !== globalWithReact.React.Fragment) {
-      return { original: tree, badges: null, runEffects: () => {} };
+      let node: unknown = tree;
+      if (isReactNode(node) && typeof node.type === 'function' && node.type !== Original) {
+        node = (node.type as (componentProps: Record<string, unknown>) => unknown)(node.props);
+      }
+      const original = isReactNode(node) ? node : null;
+      return { original, badges: null, runEffects };
     }
     const original =
       tree.children.find((child): child is ReactNode => isReactNode(child) && child.type === Original) ?? null;
@@ -266,10 +276,7 @@ function createHarness(
     return {
       original,
       badges,
-      runEffects: () => {
-        for (const effect of [...reactEffects]) effect();
-        reactEffects.length = 0;
-      },
+      runEffects,
     };
   };
 
@@ -317,6 +324,18 @@ function findBadges(tree: unknown): ReactNode[] {
 function storedField(record: unknown, key: string): unknown {
   assert.ok(typeof record === 'object' && record !== null && key in record);
   return (record as Record<string, unknown>)[key];
+}
+
+function readMessageProp(node: ReactNode | null): Record<string, unknown> {
+  assert.ok(node);
+  const message = node.props.msg;
+  assert.ok(typeof message === 'object' && message !== null);
+  return message as Record<string, unknown>;
+}
+
+function readMessageText(node: ReactNode | null): unknown {
+  const message = readMessageProp(node);
+  return message.text;
 }
 
 async function settle() {
@@ -828,6 +847,79 @@ test('custom branch thresholds replace the default threshold list', async () => 
       'slick-gh-helper-badge slick-gh-helper-badge--green',
     ],
   );
+});
+
+test('replaceLink visual mode replaces link text in place and updates asynchronously', async () => {
+  const harness = createHarness(
+    githubFetch((path) => {
+      if (path.includes('/reviews')) {
+        return jsonResponse([
+          { user: { login: 'alice' }, state: 'APPROVED' },
+          { user: { login: 'bob' }, state: 'APPROVED' },
+        ]);
+      }
+      return jsonResponse({ state: 'open', merged: false });
+    }),
+    new Map(),
+    { displayMode: 'replaceLink' },
+  );
+  harness.plugin.start();
+  const msg = { text: 'Please review https://github.com/acme/app/pull/12 today' };
+  const first = harness.render('MessageText', { msg });
+  assert.equal(readMessageText(first.original), msg.text);
+  first.runEffects();
+  await settle();
+  const second = harness.render('MessageText', { msg });
+  assert.equal(
+    readMessageText(second.original),
+    'Please review <https://github.com/acme/app/pull/12|app - 2 approvals> today',
+  );
+  assert.equal(findBadges(second.badges).length, 0);
+  assert.equal(msg.text, 'Please review https://github.com/acme/app/pull/12 today');
+});
+
+test('replaceLink visual mode rewrites rich text block links', async () => {
+  const harness = createHarness(
+    githubFetch((path) =>
+      jsonResponse(
+        path.includes('/reviews')
+          ? []
+          : { state: 'closed', merged: true, merged_at: '2026-01-01T00:00:00Z' },
+      ),
+    ),
+    new Map(),
+    { displayMode: 'replaceLink' },
+  );
+  harness.plugin.start();
+  const msg = {
+    blocks: [
+      {
+        type: 'rich_text',
+        elements: [
+          {
+            type: 'rich_text_section',
+            elements: [{ type: 'link', url: 'https://github.com/acme/app/pull/13' }],
+          },
+        ],
+      },
+    ],
+  };
+  const attempt = harness.render('Blocks', { msg });
+  attempt.runEffects();
+  await settle();
+  const tree = harness.render('Blocks', { msg });
+  const replaced = readMessageProp(tree.original);
+  assert.ok('blocks' in replaced && Array.isArray(replaced.blocks));
+  const rich = replaced.blocks[0] as unknown;
+  assert.ok(typeof rich === 'object' && rich !== null && 'elements' in rich);
+  const section = Array.isArray(rich.elements) ? rich.elements[0] : undefined;
+  assert.ok(typeof section === 'object' && section !== null && 'elements' in section);
+  const link = Array.isArray(section.elements) ? section.elements[0] : undefined;
+  assert.deepEqual(link, {
+    type: 'link',
+    url: 'https://github.com/acme/app/pull/13',
+    text: 'app - merged',
+  });
 });
 
 test('ignores messages without configured PR links and does not fetch', async () => {

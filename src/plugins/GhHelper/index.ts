@@ -8,10 +8,12 @@ import {
   formatPrStatus,
   parseBranchThresholds,
   parseHosts,
+  prLinkLabel,
   requiredApprovals,
   type PrRef,
   type PrStatus,
 } from './pr.ts';
+import { replaceMessageLinks } from './replace.ts';
 
 type RowProps = { msg?: SlackMessage; message?: SlackMessage; channelId?: string };
 
@@ -114,16 +116,20 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
     }
   };
 
-  private readonly Badges = (props: { prs: readonly PrRef[] }) => {
-    const statuses = this.statuses.use();
-    const key = props.prs.map((pr) => pr.key).join('\n');
+  private usePrLookups(prs: readonly PrRef[]) {
+    const key = prs.map((pr) => pr.key).join('\n');
     React.useEffect(() => {
-      for (const pr of props.prs) void this.lookup(pr);
+      for (const pr of prs) void this.lookup(pr);
       const timer = setInterval(() => {
-        for (const pr of props.prs) void this.lookup(pr, true);
+        for (const pr of prs) void this.lookup(pr, true);
       }, this.refreshIntervalMs());
       return () => clearInterval(timer);
     }, [key]);
+  }
+
+  private readonly Badges = (props: { prs: readonly PrRef[] }) => {
+    const statuses = this.statuses.use();
+    this.usePrLookups(props.prs);
 
     const items: { pr: PrRef; status: PrStatus }[] = [];
     for (const pr of props.prs) {
@@ -146,10 +152,27 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
             rel: 'noopener noreferrer',
             title: `${pr.repo} — ${status.state}, ${status.approvals} approval${status.approvals === 1 ? '' : 's'}`,
           },
-          `${pr.repo} - ${formatPrStatus(status)}`,
+          prLinkLabel(pr, status),
         ),
       ),
     );
+  };
+
+  private readonly RenderedMessage = (props: {
+    Original: (rowProps: RowProps) => unknown;
+    rowProps: RowProps;
+    message: SlackMessage;
+    prs: readonly PrRef[];
+    propKey: 'msg' | 'message';
+  }) => {
+    const statuses = this.statuses.use();
+    this.usePrLookups(props.prs);
+    const replaced = replaceMessageLinks(props.message, statuses, this.hosts);
+    const rowProps =
+      replaced === props.message
+        ? props.rowProps
+        : { ...props.rowProps, [props.propKey]: replaced };
+    return React.createElement(props.Original, rowProps);
   };
 
   start() {
@@ -173,8 +196,20 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
       const message = props.msg ?? props.message;
       const hasBlocks = Array.isArray(message?.blocks) && message.blocks.length > 0;
       if ((name === 'Blocks') !== hasBlocks) return React.createElement(Original, props);
-      const prs = message ? collectPrRefs(message, this.hosts) : [];
+      if (!message) return React.createElement(Original, props);
+      const prs = collectPrRefs(message, this.hosts);
       if (!prs.length) return React.createElement(Original, props);
+      if (this.config.displayMode === 'replaceLink') {
+        const propKey: 'msg' | 'message' =
+          props.msg !== undefined && props.msg !== null ? 'msg' : 'message';
+        return React.createElement(this.RenderedMessage, {
+          Original,
+          rowProps: props,
+          message,
+          prs,
+          propKey,
+        });
+      }
       return React.createElement(
         React.Fragment,
         null,

@@ -93,8 +93,10 @@ That builds a universal macOS binary with the version embedded, uploads it as a 
 ## Behavior
 
 - Scans message `text`, `blocks`, and `attachments` for PR URLs on configured hosts (`github.com` by default).
-- Shows a compact badge after the message using only the repo name: `app - 2 approvals`, `app - 1 approval`, `app - 0 approvals`, or `app - merged` (no owner/org or PR number).
-- Badge colors: `0 approvals` grayish, `merged` purple, green once approvals reach the target branch threshold, otherwise neutral. By default branches `qa` and `staging` turn green at 1 approval; all other branches need 2. Hover tooltip also uses repo name only.
+- **Visual mode** selects how status is shown (default: badge below message):
+  - `Badge below message`: appends a compact pill after the message with `app - 2 approvals`, `app - 1 approval`, `app - 0 approvals`, or `app - merged` (no owner/org or PR number).
+  - `Replace PR link text`: rewrites the PR link’s displayed text in place to `app - 2 approvals`, `app - merged`, etc. while keeping the original PR URL as the link target. Works for mrkdwn text, Block Kit rich-text link elements, and attachment title links.
+- Badge colors: `0 approvals` grayish, `merged` purple, green once approvals reach the target branch threshold, otherwise neutral. By default branches `qa` and `staging` turn green at 1 approval; all other branches need 2. Hover tooltip also uses repo name only. Inline link replacement uses Slack’s normal link styling.
 - Target-branch thresholds are configurable, e.g. `qa, staging, release=3` (bare branch names mean 1 approval; unlisted branches need 2).
 - REST mode uses:
   - `GET /repos/{owner}/{repo}/pulls/{number}` for state and merged status.
@@ -118,6 +120,7 @@ That builds a universal macOS binary with the version embedded, uploads it as a 
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | Fetch mode | `api` | `api` (GitHub REST) or `bridge` (local gh CLI) |
+| Visual mode | `badge` | `badge` (badge below message) or `replaceLink` (replace PR link text in place) |
 | GitHub token (optional) | empty | API mode: bearer token for private repos/rate limits |
 | Local bridge URL | `http://127.0.0.1:47821` | Bridge mode: Rust bridge address |
 | PR status cache (minutes) | `5` | REST mode: TTL for non-merged PR statuses (bridge mode uses 2 minutes) |
@@ -144,4 +147,4 @@ Layout:
 - `dist/GhHelper.js` — built single-file plugin committed for Slick's URL installer
 - `scripts/build.mjs` — esbuild wrapper matching Slick's user-plugin format
 
-The tests cover PR URL extraction, approval counting, REST API request/response handling (pagination, merged PRs, tokens, 404s, enterprise hosts, errors), bridge client handling, persistent REST/bridge caches, account hints and negative account caching, renderer message patches, Rust bridge request validation/account fallback/APPROVAL semantics/HTTP routing, and cancellation handling, all without requiring Slack, a real `gh` install, or network access.
+The tests cover PR URL extraction, approval counting, REST API request/response handling (pagination, merged PRs, tokens, 404s, enterprise hosts, errors), bridge client handling, persistent REST/bridge caches, account hints and negative account caching, renderer message patches (badge and inline-link modes), inline mrkdwn/rich-text link transformation, Rust bridge request validation/account fallback/APPROVAL semantics/HTTP routing, and cancellation handling, all without requiring Slack, a real `gh` install, or network access.
