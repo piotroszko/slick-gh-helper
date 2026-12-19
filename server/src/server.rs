@@ -23,7 +23,7 @@ const DEFAULT_NEW_PR_DEBOUNCE_MS: u64 = 1_000;
 const DEFAULT_LOW_APPROVAL_POLL_MS: u64 = 20_000;
 const DEFAULT_HIGH_APPROVAL_POLL_MS: u64 = 5 * 60_000;
 const DEFAULT_TICK_MS: u64 = 100;
-const MAX_REQUEST_PRS: usize = 200;
+const MAX_REQUEST_PRS: usize = 2000;
 const MAX_CONNECTIONS: usize = 64;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const TOKEN_FILE_NAME: &str = "auth-token";
@@ -1062,6 +1062,19 @@ mod tests {
             2
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn watch_accepts_the_union_of_many_messages_and_bounds_it() {
+        let accepted: Vec<Value> = (1..=MAX_REQUEST_PRS as u64).map(pr_json).collect();
+        assert_eq!(
+            parse_prs(&json!({"prs": accepted})).unwrap().len(),
+            MAX_REQUEST_PRS
+        );
+        let too_many: Vec<Value> = (1..=(MAX_REQUEST_PRS as u64 + 1))
+            .map(pr_json)
+            .collect();
+        assert!(parse_prs(&json!({"prs": too_many})).is_err());
     }
 
     #[test]

@@ -5,7 +5,7 @@ use tungstenite::handshake::derive_accept_key;
 use tungstenite::protocol::{Message, Role, WebSocket, WebSocketConfig};
 use tungstenite::Error as WsError;
 
-pub(crate) const MAX_MESSAGE_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 
 pub(crate) fn write_handshake(stream: &mut TcpStream, key: &str) -> Result<(), String> {
     let response = format!(
