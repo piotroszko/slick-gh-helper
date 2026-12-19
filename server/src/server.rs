@@ -327,7 +327,7 @@ impl ServerState {
 
     fn handle_websocket(&self, mut websocket: WebSocket<TcpStream>) {
         let deadline = Instant::now() + IO_TIMEOUT;
-        let token = loop {
+        loop {
             if Instant::now() >= deadline {
                 return;
             }
@@ -343,7 +343,7 @@ impl ServerState {
                             let _ = websocket.flush();
                             return;
                         }
-                        break token;
+                        break;
                     }
                     Err(message) => {
                         let _ = send_json(
@@ -368,8 +368,7 @@ impl ServerState {
                 Err(error) if is_closed(&error) => return,
                 Err(_) => return,
             }
-        };
-        let _ = token;
+        }
 
         let (outbound, receiver) = mpsc::channel();
         let client_id = self.next_client_id.fetch_add(1, Ordering::Relaxed);

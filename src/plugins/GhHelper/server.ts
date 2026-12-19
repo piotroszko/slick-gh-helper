@@ -98,7 +98,7 @@ export class ServerWebSocketClient {
   }
 
   private ensureConnected() {
-    if (this.stopped || this.fatalAuth || this.socket) return;
+    if (this.stopped || this.fatalAuth || this.socket || this.watches.size === 0) return;
     if (!this.url) {
       this.log('Server PR lookup failed:', 'Invalid server URL.');
       return;
