@@ -163,22 +163,22 @@ const STYLE = `
 }
 .slick-gh-helper-badge--zero,
 .slick-gh-helper-link-badge--zero {
-  --slick-gh-border: rgba(128, 128, 128, 0.4);
-  --slick-gh-bg: rgba(128, 128, 128, 0.12);
+  --slick-gh-border: rgba(128, 128, 128, 0.42);
+  --slick-gh-bg: rgba(128, 128, 128, 0.14);
   --slick-gh-opacity: 0.7;
-  --slick-gh-accent: #9aa4b2;
+  --slick-gh-accent: color-mix(in srgb, #9aa4b2 82%, currentColor);
 }
 .slick-gh-helper-badge--green,
 .slick-gh-helper-link-badge--green {
-  --slick-gh-border: rgba(46, 160, 67, 0.65);
-  --slick-gh-bg: rgba(46, 160, 67, 0.2);
-  --slick-gh-accent: #46c05b;
+  --slick-gh-accent: color-mix(in srgb, #34d058 80%, currentColor);
+  --slick-gh-border: color-mix(in srgb, var(--slick-gh-accent) 68%, transparent);
+  --slick-gh-bg: color-mix(in srgb, var(--slick-gh-accent) 24%, transparent);
 }
 .slick-gh-helper-badge--merged,
 .slick-gh-helper-link-badge--merged {
-  --slick-gh-border: rgba(137, 87, 229, 0.7);
-  --slick-gh-bg: rgba(137, 87, 229, 0.22);
-  --slick-gh-accent: #a371f7;
+  --slick-gh-accent: color-mix(in srgb, #b06cf7 80%, currentColor);
+  --slick-gh-border: color-mix(in srgb, var(--slick-gh-accent) 68%, transparent);
+  --slick-gh-bg: color-mix(in srgb, var(--slick-gh-accent) 24%, transparent);
 }
 .slick-gh-helper-link-badge {
   display: inline-flex !important;
@@ -238,9 +238,9 @@ const STYLE = `
   display: none;
   content: none;
 }
-.slick-gh-helper-badge[class*="--design-"][class*="--zero"],
-.slick-gh-helper-link-badge[class*="--design-"][class*="--zero"] {
-  --slick-gh-opacity: 0.96;
+.slick-gh-helper-badge[class*="--design-"],
+.slick-gh-helper-link-badge[class*="--design-"] {
+  --slick-gh-opacity: 1;
 }
 
 /* 01 — Approval Meter Pill */
@@ -263,7 +263,11 @@ const STYLE = `
   font-size: 10px;
   font-weight: 700;
   line-height: 1;
-  opacity: 0.45;
+  opacity: 0.7;
+}
+.slick-gh-helper-design-meter[class*="--zero"] .slick-gh-helper-meter-glyph {
+  border-style: dashed;
+  opacity: 0.8;
 }
 .slick-gh-helper-design-meter[class*="--green"] .slick-gh-helper-meter-glyph,
 .slick-gh-helper-design-meter[class*="--merged"] .slick-gh-helper-meter-glyph {
@@ -287,7 +291,7 @@ const STYLE = `
 .slick-gh-helper-meter-status {
   color: inherit;
   font-weight: 450;
-  opacity: 0.72;
+  opacity: 0.85;
 }
 .slick-gh-helper-meter {
   display: inline-flex;
@@ -299,14 +303,13 @@ const STYLE = `
   width: 8px;
   height: 4px;
   border-radius: 1px;
-  background: color-mix(in srgb, currentColor 26%, transparent);
+  background: color-mix(in srgb, currentColor 40%, transparent);
 }
 .slick-gh-helper-meter i.on {
   background: var(--slick-gh-accent, #9aa4b2);
 }
 .slick-gh-helper-design-meter:not([class*="--green"]):not([class*="--merged"]) .slick-gh-helper-meter i.on {
-  background: #d97706;
-  background: color-mix(in srgb, #f59e0b 75%, currentColor);
+  background: #f59e0b;
 }
 .slick-gh-helper-design-meter[class*="--merged"] .slick-gh-helper-meter-status {
   color: var(--slick-gh-accent);
@@ -626,6 +629,10 @@ const STYLE = `
   background: color-mix(in srgb, currentColor 8%, transparent);
   color: inherit;
   font: inherit;
+}
+.slick-gh-helper-customize-select option {
+  background: Canvas;
+  color: CanvasText;
 }
 .slick-gh-helper-customize-hint {
   margin: 0;
