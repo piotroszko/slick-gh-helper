@@ -1018,9 +1018,11 @@ test('server mode connects over WebSocket and receives pushed statuses without p
       const repo = label.children[0] as ReactNode;
       assert.equal(repo.props.className, 'slick-gh-helper-badge-repo');
       assert.equal(repo.children[0], 'app');
+      const branches = content.children[1] as ReactNode;
+      assert.equal(textContent(branches), `main <- feature/${number}`);
       assert.equal(
-        (content.children[1] as ReactNode).children[0],
-        `main <- feature/${number}`,
+        (branches.children[0] as ReactNode).props.className,
+        'slick-gh-helper-badge-branch slick-gh-helper-badge-branch--red',
       );
     }
     assert.equal(fakeIntervals.size, 0, 'server mode must not poll on an interval');
@@ -1541,10 +1543,24 @@ test('optionally shows target <- source branch direction under the status in bot
   assert.equal(repo.children[0], 'app');
   const branches = badgeContent.children[1] as ReactNode;
   assert.equal(branches.props.className, 'slick-gh-helper-badge-branches');
-  assert.equal(branches.children[0], 'main <- feature/foo');
+  assert.equal(textContent(branches), 'main <- feature/foo');
+  const [target, arrow, source] = branches.children as ReactNode[];
+  assert.equal(
+    target.props.className,
+    'slick-gh-helper-badge-branch slick-gh-helper-badge-branch--red',
+  );
+  assert.equal(target.children[0], 'main');
+  assert.equal(arrow.props.className, 'slick-gh-helper-badge-branch-arrow');
+  assert.equal(arrow.children[0], ' <- ');
+  assert.equal(source.props.className, 'slick-gh-helper-badge-branch');
+  assert.equal(source.children[0], 'feature/foo');
   assert.match(
     badgeHarness.styles[0]!.css ?? '',
     /\.slick-gh-helper-badge-repo\s*\{[^}]*font-weight:\s*800/,
+  );
+  assert.match(
+    badgeHarness.styles[0]!.css ?? '',
+    /\.slick-gh-helper-badge-branches\s*\{[^}]*font-weight:\s*500/,
   );
 
   const defaultHarness = createHarness(branchFetch(), new Map());
@@ -1585,7 +1601,72 @@ test('optionally shows target <- source branch direction under the status in bot
   assert.equal(linkLabel.props.className, 'slick-gh-helper-badge-label');
   assert.equal(textContent(linkLabel), 'app - 2 approvals');
   assert.equal((linkLabel.children[0] as ReactNode).props.className, 'slick-gh-helper-badge-repo');
-  assert.equal((linkContent.children[1] as ReactNode).children[0], 'main <- feature/foo');
+  const linkBranches = linkContent.children[1] as ReactNode;
+  assert.equal(textContent(linkBranches), 'main <- feature/foo');
+  const [linkTarget, linkArrow, linkSource] = linkBranches.children as ReactNode[];
+  assert.equal(
+    linkTarget.props.className,
+    'slick-gh-helper-badge-branch slick-gh-helper-badge-branch--red',
+  );
+  assert.equal(linkArrow.props.className, 'slick-gh-helper-badge-branch-arrow');
+  assert.equal(linkSource.props.className, 'slick-gh-helper-badge-branch');
+  clearFakeIntervals();
+});
+
+test('colors target and source branch names by environment', async () => {
+  clearFakeIntervals();
+  const branches = new Map<number, [string, string]>([
+    [101, ['development', 'dev']],
+    [102, ['develop', 'qa']],
+    [103, ['staging', 'prod']],
+    [104, ['production', 'master']],
+    [105, ['base', 'main']],
+  ]);
+  const fetchImpl: FetchImpl = githubFetch((path) => {
+    const match = /\/pulls\/(\d+)/.exec(path);
+    if (!match) return jsonResponse([]);
+    const [target, source] = branches.get(Number(match[1]))!;
+    if (path.includes('/reviews')) return jsonResponse([]);
+    return jsonResponse({
+      state: 'open',
+      merged: false,
+      base: { ref: target },
+      head: { ref: source },
+    });
+  });
+  const harness = createHarness(fetchImpl, new Map(), { showBranches: true });
+  harness.plugin.start();
+  const msg = {
+    text: [...branches.keys()]
+      .map((number) => `https://github.com/acme/app/pull/${number}`)
+      .join(' '),
+  };
+  const attempt = harness.render('MessageText', { msg });
+  attempt.runEffects();
+  await settle();
+  const tree = harness.render('MessageText', { msg });
+  const rendered = findBadges(tree.badges);
+  assert.equal(rendered.length, branches.size);
+  const expected = [
+    ['--blue', '--blue'],
+    ['--blue', '--yellow'],
+    ['--orange', '--red'],
+    ['--red', '--red'],
+    ['--red', '--red'],
+  ];
+  for (const [index, [targetClass, sourceClass]] of expected.entries()) {
+    const branchLine = rendered[index]!.children[0] as ReactNode;
+    const line = branchLine.children[1] as ReactNode;
+    const [target, , source] = line.children as ReactNode[];
+    assert.equal(
+      target.props.className,
+      `slick-gh-helper-badge-branch slick-gh-helper-badge-branch${targetClass}`,
+    );
+    assert.equal(
+      source.props.className,
+      `slick-gh-helper-badge-branch slick-gh-helper-badge-branch${sourceClass}`,
+    );
+  }
   clearFakeIntervals();
 });
 
@@ -1626,7 +1707,7 @@ test('refetches cached statuses missing sourceBranch for recent messages but not
   assert.equal(harness.fetchCalls.length, 1);
   const tree = harness.render('MessageText', { msg: recentMsg });
   const content = findBadges(tree.badges)[0]!.children[0] as ReactNode;
-  assert.equal((content.children[1] as ReactNode).children[0], 'main <- feature/foo');
+  assert.equal(textContent(content.children[1]), 'main <- feature/foo');
 
   const oldStorage = new Map<string, unknown>([
     ['cache:pr-status:github.com/acme/app#91|api:anon', staleEntry],

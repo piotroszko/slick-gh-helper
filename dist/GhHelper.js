@@ -917,8 +917,31 @@ var STYLE = `
   font-size: 0.78em;
   font-weight: 500;
   line-height: 1.1;
-  opacity: 0.78;
   white-space: nowrap;
+}
+.slick-gh-helper-badge-branch,
+.slick-gh-helper-badge-branch-arrow {
+  opacity: 0.78;
+}
+.slick-gh-helper-badge-branch--blue {
+  color: #3b82f6;
+  color: color-mix(in srgb, #3b82f6 68%, currentColor);
+  opacity: 1;
+}
+.slick-gh-helper-badge-branch--yellow {
+  color: #b8860b;
+  color: color-mix(in srgb, #eab308 40%, currentColor);
+  opacity: 1;
+}
+.slick-gh-helper-badge-branch--orange {
+  color: #d97706;
+  color: color-mix(in srgb, #f97316 68%, currentColor);
+  opacity: 1;
+}
+.slick-gh-helper-badge-branch--red {
+  color: #dc2626;
+  color: color-mix(in srgb, #ef4444 68%, currentColor);
+  opacity: 1;
 }
 .slick-gh-helper-badge:has(.slick-gh-helper-badge-content),
 .slick-gh-helper-link-badge:has(.slick-gh-helper-badge-content) {
@@ -996,9 +1019,47 @@ function badgeClass(base, status, thresholds) {
   const modifier = status.merged ? "--merged" : status.approvals === 0 ? "--zero" : status.approvals >= requiredApprovals(status.branch, thresholds) ? "--green" : "";
   return modifier ? `${base} ${base}${modifier}` : base;
 }
+var BRANCH_COLORS = /* @__PURE__ */ new Map([
+  ["development", "blue"],
+  ["dev", "blue"],
+  ["develop", "blue"],
+  ["qa", "yellow"],
+  ["staging", "orange"],
+  ["prod", "red"],
+  ["production", "red"],
+  ["master", "red"],
+  ["base", "red"],
+  ["main", "red"]
+]);
+function branchColorClass(branch) {
+  const color = BRANCH_COLORS.get(branch.trim().toLowerCase());
+  return color ? `slick-gh-helper-badge-branch--${color}` : null;
+}
+function branchText(branch, key) {
+  const colorClass = branchColorClass(branch);
+  return React.createElement(
+    "span",
+    {
+      key,
+      className: [
+        "slick-gh-helper-badge-branch",
+        colorClass
+      ].filter(Boolean).join(" ")
+    },
+    branch
+  );
+}
 function branchDirection(status) {
   if (!status.branch || !status.sourceBranch) return null;
-  return `${status.branch} <- ${status.sourceBranch}`;
+  return [
+    branchText(status.branch, "target"),
+    React.createElement(
+      "span",
+      { key: "arrow", className: "slick-gh-helper-badge-branch-arrow" },
+      " <- "
+    ),
+    branchText(status.sourceBranch, "source")
+  ];
 }
 function badgeLabel(pr, status) {
   return React.createElement(
