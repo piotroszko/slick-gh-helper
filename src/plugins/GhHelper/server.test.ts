@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { SlickFetch } from '$slick';
-import { lookupServerPrs } from './server.ts';
-import type { PrRef } from './pr.ts';
+import {
+  ServerWebSocketClient,
+  serverSocketUrl,
+  type ServerSocket,
+  type ServerSocketFactory,
+} from './server.ts';
+import type { PrRef, PrStatus } from './pr.ts';
 
 function pr(owner: string, repo: string, number: number, host = 'github.com'): PrRef {
   return {
@@ -16,56 +20,111 @@ function pr(owner: string, repo: string, number: number, host = 'github.com'): P
   };
 }
 
-function fakeFetch(
-  handler: (url: string, init?: RequestInit) => Promise<{ status: number; body: string }>,
-) {
-  const calls: { url: string; init?: RequestInit }[] = [];
-  const fetchFn = (async (url: string, init?: RequestInit) => {
-    calls.push({ url, init });
-    return handler(url, init);
-  }) as SlickFetch;
-  return { fetchFn, calls };
+class FakeSocket implements ServerSocket {
+  readyState = 0;
+  readonly sent: Record<string, unknown>[] = [];
+  closed = false;
+  readonly url: string;
+  private readonly listeners = new Map<string, ((event: unknown) => void)[]>();
+
+  constructor(url: string) {
+    this.url = url;
+  }
+
+  addEventListener(type: string, listener: (event: unknown) => void) {
+    const list = this.listeners.get(type) ?? [];
+    list.push(listener);
+    this.listeners.set(type, list);
+  }
+
+  send(data: string) {
+    assert.equal(this.readyState, 1, 'send requires an open socket');
+    this.sent.push(JSON.parse(data) as Record<string, unknown>);
+  }
+
+  close() {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    this.closed = true;
+    this.emit('close', {});
+  }
+
+  open() {
+    this.readyState = 1;
+    this.emit('open', {});
+  }
+
+  message(payload: unknown) {
+    this.emit('message', { data: JSON.stringify(payload) });
+  }
+
+  private emit(type: string, event: unknown) {
+    for (const listener of this.listeners.get(type) ?? []) listener(event);
+  }
 }
 
-test('lookupServerPrs sends all PRs in one authenticated request and parses statuses', async () => {
-  const { fetchFn, calls } = fakeFetch((_url, init) => {
-    const body = JSON.parse(String(init?.body ?? '{}')) as {
-      prs: { owner: string; repo: string; number: number }[];
-    };
-    assert.deepEqual(body.prs, [
+function fakeSockets(): { sockets: FakeSocket[]; factory: ServerSocketFactory } {
+  const sockets: FakeSocket[] = [];
+  return {
+    sockets,
+    factory: (url) => {
+      const socket = new FakeSocket(url);
+      sockets.push(socket);
+      return socket;
+    },
+  };
+}
+
+test('serverSocketUrl maps HTTP URLs to WebSocket URLs', () => {
+  assert.equal(
+    serverSocketUrl('http://localhost:47822'),
+    'ws://localhost:47822/ws',
+  );
+  assert.equal(
+    serverSocketUrl('https://gh-helper.example.com/base/'),
+    'wss://gh-helper.example.com/base/ws',
+  );
+  assert.equal(serverSocketUrl('ftp://localhost'), null);
+  assert.equal(serverSocketUrl('not a url'), null);
+});
+
+test('ServerWebSocketClient authenticates, batches watched PRs, and parses pushed statuses', () => {
+  const { sockets, factory } = fakeSockets();
+  const updates: Record<string, PrStatus>[] = [];
+  const logs: unknown[][] = [];
+  const client = new ServerWebSocketClient(
+    'http://localhost:47822/',
+    ' secret-token ',
+    (statuses) => updates.push(statuses),
+    (...args) => logs.push(args),
+    factory,
+  );
+
+  const first = pr('acme', 'app', 1);
+  const second = pr('other', 'repo', 2);
+  const removeFirst = client.watch('message-1', [first]);
+  assert.equal(sockets.length, 1);
+  const socket = sockets[0]!;
+  assert.equal(socket.url, 'ws://localhost:47822/ws');
+  assert.deepEqual(socket.sent, []);
+
+  socket.open();
+  assert.deepEqual(socket.sent, [{ type: 'auth', token: 'secret-token' }]);
+
+  const removeSecond = client.watch('message-2', [first, second]);
+  assert.equal(socket.sent.length, 1, 'watch waits for auth success');
+
+  socket.message({ type: 'auth', ok: true });
+  assert.deepEqual(socket.sent[1], {
+    type: 'watch',
+    prs: [
       { host: 'github.com', owner: 'acme', repo: 'app', number: 1 },
       { host: 'github.com', owner: 'other', repo: 'repo', number: 2 },
-    ]);
-    return Promise.resolve({
-      status: 200,
-      body: JSON.stringify({
-        ok: true,
-        statuses: {
-          'github.com/acme/app#1': {
-            state: 'open',
-            merged: false,
-            approvals: 2,
-            branch: 'main',
-            sourceBranch: 'feature/foo',
-          },
-          'github.com/other/repo#2': {
-            state: 'merged',
-            merged: true,
-            approvals: 0,
-          },
-        },
-      }),
-    });
+    ],
   });
 
-  const result = await lookupServerPrs(
-    fetchFn,
-    'http://localhost:47822/',
-    'secret-token',
-    [pr('acme', 'app', 1), pr('other', 'repo', 2)],
-  );
-  assert.deepEqual(result, {
-    kind: 'ok',
+  socket.message({
+    type: 'statuses',
     statuses: {
       'github.com/acme/app#1': {
         state: 'open',
@@ -74,60 +133,105 @@ test('lookupServerPrs sends all PRs in one authenticated request and parses stat
         branch: 'main',
         sourceBranch: 'feature/foo',
       },
-      'github.com/other/repo#2': {
+      'github.com/other/repo#2': { state: 'bogus' },
+      'github.com/other/repo#3': { state: 'merged', merged: true, approvals: 0 },
+    },
+  });
+  assert.deepEqual(updates, [
+    {
+      'github.com/acme/app#1': {
+        state: 'open',
+        merged: false,
+        approvals: 2,
+        branch: 'main',
+        sourceBranch: 'feature/foo',
+      },
+      'github.com/other/repo#3': {
         state: 'merged',
         merged: true,
         approvals: 0,
       },
     },
+  ]);
+
+  removeFirst();
+  assert.deepEqual(socket.sent[2], {
+    type: 'watch',
+    prs: [
+      { host: 'github.com', owner: 'acme', repo: 'app', number: 1 },
+      { host: 'github.com', owner: 'other', repo: 'repo', number: 2 },
+    ],
   });
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0]!.url, 'http://localhost:47822/status');
-  assert.equal(calls[0]!.init?.method, 'POST');
-  const headers = calls[0]!.init?.headers as Record<string, string>;
-  assert.equal(headers.authorization, 'Bearer secret-token');
-  assert.equal(headers['content-type'], 'application/json');
+  removeSecond();
+  assert.deepEqual(socket.sent[3], { type: 'watch', prs: [] });
+
+  client.stop();
+  assert.equal(socket.closed, true);
+  assert.deepEqual(logs, []);
 });
 
-test('lookupServerPrs handles auth failures, invalid responses, and invalid URLs', async () => {
-  const unauthorized = fakeFetch(() =>
-    Promise.resolve({
-      status: 401,
-      body: JSON.stringify({ ok: false, reason: 'unauthorized' }),
-    }),
+test('ServerWebSocketClient handles invalid URLs and fatal auth errors', () => {
+  const logs: unknown[][] = [];
+  const invalid = new ServerWebSocketClient(
+    'ftp://localhost',
+    'token',
+    () => {},
+    (...args) => logs.push(args),
+    () => {
+      throw new Error('should not connect');
+    },
   );
-  assert.deepEqual(
-    await lookupServerPrs(unauthorized.fetchFn, 'http://localhost:47822', 'wrong', [
-      pr('acme', 'app', 1),
-    ]),
-    { kind: 'unavailable', message: 'Server rejected auth token (HTTP 401).' },
-  );
+  invalid.watch('message', [pr('acme', 'app', 1)]);
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0]![1], 'Invalid server URL.');
+  invalid.stop();
 
-  const malformed = fakeFetch(() =>
-    Promise.resolve({ status: 200, body: JSON.stringify({ ok: true, statuses: null }) }),
+  const { sockets, factory } = fakeSockets();
+  const authLogs: unknown[][] = [];
+  const rejected = new ServerWebSocketClient(
+    'http://localhost:47822',
+    'wrong',
+    () => {},
+    (...args) => authLogs.push(args),
+    factory,
   );
-  assert.deepEqual(
-    await lookupServerPrs(malformed.fetchFn, 'http://localhost:47822', 'token', [
-      pr('acme', 'app', 1),
-    ]),
-    { kind: 'unavailable', message: 'Server response was malformed.' },
-  );
+  rejected.watch('message', [pr('acme', 'app', 1)]);
+  const socket = sockets[0]!;
+  socket.open();
+  socket.message({
+    type: 'error',
+    reason: 'unauthorized',
+    message: 'Invalid or missing server token.',
+  });
+  assert.equal(socket.closed, true);
+  assert.equal(authLogs.length, 1);
+  assert.match(String(authLogs[0]![0]), /rejected auth token/i);
 
-  const offline = fakeFetch(() => Promise.reject(new Error('connect ECONNREFUSED')));
-  assert.deepEqual(
-    await lookupServerPrs(offline.fetchFn, 'http://localhost:47822', 'token', [
-      pr('acme', 'app', 1),
-    ]),
-    { kind: 'unavailable', message: 'connect ECONNREFUSED' },
-  );
+  rejected.watch('another', [pr('acme', 'app', 2)]);
+  assert.equal(sockets.length, 1, 'fatal auth errors do not reconnect');
+  rejected.stop();
+});
 
-  const invalid = fakeFetch(() => Promise.resolve({ status: 200, body: '{}' }));
-  assert.deepEqual(
-    await lookupServerPrs(invalid.fetchFn, 'ftp://localhost', 'token', [pr('acme', 'app', 1)]),
-    { kind: 'unavailable', message: 'Invalid server URL.' },
+test('ServerWebSocketClient ignores responses before authentication', () => {
+  const { sockets, factory } = fakeSockets();
+  let called = false;
+  const client = new ServerWebSocketClient(
+    'http://localhost:47822',
+    'token',
+    () => {
+      called = true;
+    },
+    () => {},
+    factory,
   );
-  assert.deepEqual(
-    await lookupServerPrs(invalid.fetchFn, 'http://localhost', 'token', []),
-    { kind: 'ok', statuses: {} },
-  );
+  client.watch('message', [pr('acme', 'app', 1)]);
+  const socket = sockets[0]!;
+  socket.message({
+    type: 'statuses',
+    statuses: {
+      'github.com/acme/app#1': { state: 'open', merged: false, approvals: 1 },
+    },
+  });
+  assert.equal(called, false);
+  client.stop();
 });

@@ -1,15 +1,20 @@
 use serde_json::Value;
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
-const MAX_BODY_BYTES: usize = 128 * 1024;
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 
 pub(crate) struct HttpRequest {
     pub method: String,
     pub target: String,
-    pub authorization: Option<String>,
-    pub body: Vec<u8>,
+    pub headers: HashMap<String, String>,
+}
+
+impl HttpRequest {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).map(String::as_str)
+    }
 }
 
 pub(crate) struct HttpError {
@@ -60,50 +65,18 @@ pub(crate) fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, H
         });
     }
 
-    let mut content_length = 0usize;
-    let mut authorization = None;
+    let mut headers = HashMap::new();
     for line in lines {
         if let Some((name, value)) = line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("content-length") {
-                content_length = value.trim().parse::<usize>().map_err(|_| HttpError {
-                    status: 400,
-                    message: "Invalid Content-Length.".into(),
-                })?;
-            } else if name.trim().eq_ignore_ascii_case("authorization") {
-                authorization = Some(value.trim().to_string());
-            }
+            let name = name.trim().to_ascii_lowercase();
+            let value = value.trim().to_string();
+            headers.insert(name, value);
         }
     }
-    if content_length > MAX_BODY_BYTES {
-        return Err(HttpError {
-            status: 413,
-            message: "Request body is too large.".into(),
-        });
-    }
-
-    let mut body = buffer[header_end + 4..].to_vec();
-    while body.len() < content_length {
-        let read = stream.read(&mut chunk).map_err(|_| HttpError {
-            status: 400,
-            message: "Could not read request body.".into(),
-        })?;
-        if read == 0 {
-            break;
-        }
-        body.extend_from_slice(&chunk[..read]);
-        if body.len() > MAX_BODY_BYTES {
-            return Err(HttpError {
-                status: 413,
-                message: "Request body is too large.".into(),
-            });
-        }
-    }
-    body.truncate(content_length);
     Ok(HttpRequest {
         method,
         target,
-        authorization,
-        body,
+        headers,
     })
 }
 

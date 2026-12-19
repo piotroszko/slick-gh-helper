@@ -1,17 +1,20 @@
 use crate::graphql::{fetch_batch, system_runner, GraphqlRunner, MAX_BATCH_SIZE};
-use crate::http::{read_http_request, send_response};
-use crate::model::PrKey;
+use crate::http::{read_http_request, send_response, HttpRequest};
+use crate::model::{PrKey, PrStatus};
 use crate::store::{Store, StoredStatus};
 use crate::validation::{valid_host, valid_segment};
+use crate::ws::{create_websocket, is_closed, is_would_block, send_json, write_handshake};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tungstenite::protocol::WebSocket;
+use tungstenite::Message;
 
 pub const DEFAULT_BIND: &str = "0.0.0.0";
 pub const DEFAULT_PORT: u16 = 47822;
@@ -19,7 +22,6 @@ pub const DEFAULT_PORT: u16 = 47822;
 const DEFAULT_NEW_PR_DEBOUNCE_MS: u64 = 1_000;
 const DEFAULT_LOW_APPROVAL_POLL_MS: u64 = 20_000;
 const DEFAULT_HIGH_APPROVAL_POLL_MS: u64 = 5 * 60_000;
-const DEFAULT_REQUEST_WAIT_MS: u64 = 15_000;
 const DEFAULT_TICK_MS: u64 = 100;
 const MAX_REQUEST_PRS: usize = 200;
 const MAX_CONNECTIONS: usize = 64;
@@ -34,7 +36,6 @@ pub struct ServerConfig {
     pub new_pr_debounce_ms: u64,
     pub low_approval_poll_ms: u64,
     pub high_approval_poll_ms: u64,
-    pub request_wait_ms: u64,
     pub tick_ms: u64,
 }
 
@@ -47,7 +48,6 @@ impl Default for ServerConfig {
             new_pr_debounce_ms: DEFAULT_NEW_PR_DEBOUNCE_MS,
             low_approval_poll_ms: DEFAULT_LOW_APPROVAL_POLL_MS,
             high_approval_poll_ms: DEFAULT_HIGH_APPROVAL_POLL_MS,
-            request_wait_ms: DEFAULT_REQUEST_WAIT_MS,
             tick_ms: DEFAULT_TICK_MS,
         }
     }
@@ -89,7 +89,6 @@ impl ServerConfig {
                 "GH_HELPER_HIGH_APPROVAL_POLL_MS",
                 DEFAULT_HIGH_APPROVAL_POLL_MS,
             ),
-            request_wait_ms: env_u64("GH_HELPER_REQUEST_WAIT_MS", DEFAULT_REQUEST_WAIT_MS),
             tick_ms: env_u64("GH_HELPER_TICK_MS", DEFAULT_TICK_MS),
         }
     }
@@ -143,11 +142,18 @@ fn current_time_ms() -> i64 {
         .unwrap_or(0)
 }
 
+struct ClientSubscriptions {
+    outbound: mpsc::Sender<Value>,
+    prs: HashSet<PrKey>,
+}
+
 struct Inner {
     statuses: HashMap<PrKey, StoredStatus>,
     pending_new: BTreeSet<PrKey>,
     pending_deadline: Option<Instant>,
     in_flight: HashSet<PrKey>,
+    retry_new: HashMap<PrKey, Instant>,
+    clients: HashMap<u64, ClientSubscriptions>,
 }
 
 pub struct ServerState {
@@ -156,28 +162,50 @@ pub struct ServerState {
     store: Mutex<Store>,
     token: String,
     inner: Mutex<Inner>,
-    notify: Condvar,
+    next_client_id: AtomicU64,
 }
 
-fn parse_pr_item(value: &Value) -> Option<PrKey> {
-    let object = value.as_object()?;
-    let host = object
-        .get("host")
-        .and_then(Value::as_str)
-        .map(|value| value.trim().to_ascii_lowercase())?;
-    if !valid_host(&host) {
-        return None;
+fn parse_prs(value: &Value) -> Result<Vec<PrKey>, String> {
+    let prs = value
+        .get("prs")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Missing prs array.".to_string())?;
+    if prs.len() > MAX_REQUEST_PRS {
+        return Err("Too many PRs in request.".to_string());
     }
-    let owner = object.get("owner").and_then(Value::as_str)?;
-    let repo = object.get("repo").and_then(Value::as_str)?;
-    if !valid_segment(owner) || !valid_segment(repo) {
-        return None;
+    let mut requested = Vec::new();
+    let mut seen = HashSet::new();
+    for item in prs {
+        let object = item
+            .as_object()
+            .ok_or_else(|| "Invalid PR reference.".to_string())?;
+        let host = object
+            .get("host")
+            .and_then(Value::as_str)
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| valid_host(value))
+            .ok_or_else(|| "Invalid PR reference.".to_string())?;
+        let owner = object
+            .get("owner")
+            .and_then(Value::as_str)
+            .filter(|value| valid_segment(value))
+            .ok_or_else(|| "Invalid PR reference.".to_string())?;
+        let repo = object
+            .get("repo")
+            .and_then(Value::as_str)
+            .filter(|value| valid_segment(value))
+            .ok_or_else(|| "Invalid PR reference.".to_string())?;
+        let number = object
+            .get("number")
+            .and_then(Value::as_u64)
+            .filter(|number| *number > 0)
+            .ok_or_else(|| "Invalid PR reference.".to_string())?;
+        let pr = PrKey::new(&host, owner, repo, number);
+        if seen.insert(pr.clone()) {
+            requested.push(pr);
+        }
     }
-    let number = object
-        .get("number")
-        .and_then(Value::as_u64)
-        .filter(|number| *number > 0)?;
-    Some(PrKey::new(&host, owner, repo, number))
+    Ok(requested)
 }
 
 fn needs_refresh(entry: &StoredStatus, now_ms: i64, config: &ServerConfig) -> bool {
@@ -203,6 +231,23 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     difference == 0
 }
 
+fn ws_error(reason: &str, message: &str) -> Value {
+    json!({"type": "error", "reason": reason, "message": message})
+}
+
+fn parse_auth_token(text: &str) -> Result<String, String> {
+    let parsed: Value = serde_json::from_str(text).map_err(|_| "Invalid JSON message.")?;
+    if parsed.get("type").and_then(Value::as_str) != Some("auth") {
+        return Err("First WebSocket message must be auth.".into());
+    }
+    parsed
+        .get("token")
+        .and_then(Value::as_str)
+        .map(|token| token.trim().to_string())
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| "Missing server token.".into())
+}
+
 impl ServerState {
     fn open(
         config: ServerConfig,
@@ -221,139 +266,181 @@ impl ServerState {
                 pending_new: BTreeSet::new(),
                 pending_deadline: None,
                 in_flight: HashSet::new(),
+                retry_new: HashMap::new(),
+                clients: HashMap::new(),
             }),
-            notify: Condvar::new(),
+            next_client_id: AtomicU64::new(1),
         })
     }
 
-    fn authorized(&self, authorization: Option<&str>) -> bool {
-        let Some(header) = authorization else {
-            return false;
-        };
-        let mut parts = header.splitn(2, ' ');
-        let Some(scheme) = parts.next() else {
-            return false;
-        };
-        if !scheme.eq_ignore_ascii_case("bearer") {
-            return false;
-        }
-        let Some(token) = parts.next() else {
-            return false;
-        };
-        constant_time_eq(token.trim().as_bytes(), self.token.as_bytes())
+    fn authorized_token(&self, token: &str) -> bool {
+        constant_time_eq(token.as_bytes(), self.token.as_bytes())
     }
 
-    fn handle_status(&self, body: &[u8]) -> (u16, Value) {
-        let parsed: Value = match serde_json::from_slice(body) {
-            Ok(value) => value,
-            Err(_) => {
-                return (
-                    400,
-                    json!({"ok": false, "reason": "bad-request", "message": "Invalid JSON body."}),
-                );
-            }
-        };
-        let prs = match parsed.get("prs").and_then(Value::as_array) {
-            Some(prs) => prs,
-            None => {
-                return (
-                    400,
-                    json!({"ok": false, "reason": "bad-request", "message": "Missing prs array."}),
-                );
-            }
-        };
-        if prs.len() > MAX_REQUEST_PRS {
-            return (
-                400,
-                json!({"ok": false, "reason": "bad-request", "message": "Too many PRs in request."}),
-            );
-        }
-
-        let mut requested = Vec::new();
-        let mut seen = HashSet::new();
-        for item in prs {
-            let Some(pr) = parse_pr_item(item) else {
-                return (
-                    400,
-                    json!({"ok": false, "reason": "bad-request", "message": "Invalid PR reference."}),
-                );
-            };
-            if seen.insert(pr.clone()) {
-                requested.push(pr);
-            }
-        }
-
+    fn handle_watch(&self, client_id: u64, prs: Vec<PrKey>) -> Value {
         let mut inner = self
             .inner
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        if let Some(client) = inner.clients.get_mut(&client_id) {
+            client.prs = prs.iter().cloned().collect();
+        }
         let now = Instant::now();
-        let mut wait_prs = Vec::new();
         let mut added_new = false;
-        for pr in &requested {
-            if inner.statuses.contains_key(pr) {
-                continue;
-            }
-            if inner.in_flight.contains(pr) {
-                wait_prs.push(pr.clone());
+        for pr in &prs {
+            if inner.statuses.contains_key(pr)
+                || inner.in_flight.contains(pr)
+                || inner.pending_new.contains(pr)
+                || inner.retry_new.contains_key(pr)
+            {
                 continue;
             }
             if inner.pending_new.insert(pr.clone()) {
                 added_new = true;
             }
-            wait_prs.push(pr.clone());
         }
         if added_new && inner.pending_deadline.is_none() {
-            inner.pending_deadline = Some(
-                now + Duration::from_millis(self.config.new_pr_debounce_ms),
-            );
+            inner.pending_deadline = Some(now + Duration::from_millis(self.config.new_pr_debounce_ms));
         }
-
-        if !wait_prs.is_empty() {
-            let deadline = Instant::now() + Duration::from_millis(self.config.request_wait_ms);
-            loop {
-                let done = wait_prs.iter().all(|pr| {
-                    inner.statuses.contains_key(pr)
-                        || (!inner.pending_new.contains(pr) && !inner.in_flight.contains(pr))
-                });
-                if done {
-                    break;
-                }
-                let now = Instant::now();
-                if now >= deadline {
-                    break;
-                }
-                let remaining = deadline.saturating_duration_since(now);
-                let (guard, _) = self
-                    .notify
-                    .wait_timeout(inner, remaining)
-                    .unwrap_or_else(|error| error.into_inner());
-                inner = guard;
-            }
-        }
-
         let mut statuses = Map::new();
-        for pr in &requested {
+        for pr in &prs {
             if let Some(entry) = inner.statuses.get(pr) {
                 statuses.insert(pr.key(), entry.status.to_json());
             }
         }
-        (
-            200,
-            json!({
-                "ok": true,
-                "statuses": statuses,
-            }),
-        )
+        json!({"type": "statuses", "statuses": statuses})
     }
 
-    fn route(
-        &self,
-        method: &str,
-        target: &str,
-        authorization: Option<&str>,
-        body: &[u8],
-    ) -> (u16, Value) {
+    fn handle_client_text(&self, client_id: u64, text: &str) -> Value {
+        let parsed: Value = match serde_json::from_str(text) {
+            Ok(value) => value,
+            Err(_) => return ws_error("bad-request", "Invalid JSON message."),
+        };
+        if parsed.get("type").and_then(Value::as_str) != Some("watch") {
+            return ws_error("bad-request", "Expected a watch message.");
+        }
+        match parse_prs(&parsed) {
+            Ok(prs) => self.handle_watch(client_id, prs),
+            Err(message) => ws_error("bad-request", &message),
+        }
+    }
+
+    fn handle_websocket(&self, mut websocket: WebSocket<TcpStream>) {
+        let deadline = Instant::now() + IO_TIMEOUT;
+        let token = loop {
+            if Instant::now() >= deadline {
+                return;
+            }
+            match websocket.read() {
+                Ok(Message::Text(text)) => match parse_auth_token(text.as_str()) {
+                    Ok(token) => {
+                        if !self.authorized_token(&token) {
+                            let _ = send_json(
+                                &mut websocket,
+                                &ws_error("unauthorized", "Invalid or missing server token."),
+                            );
+                            let _ = websocket.close(None);
+                            let _ = websocket.flush();
+                            return;
+                        }
+                        break token;
+                    }
+                    Err(message) => {
+                        let _ = send_json(
+                            &mut websocket,
+                            &ws_error("unauthorized", &message),
+                        );
+                        let _ = websocket.close(None);
+                        let _ = websocket.flush();
+                        return;
+                    }
+                },
+                Ok(Message::Close(_)) => {
+                    let _ = websocket.flush();
+                    return;
+                }
+                Ok(_) => {
+                    let _ = websocket.flush();
+                }
+                Err(error) if is_would_block(&error) => {
+                    let _ = websocket.flush();
+                }
+                Err(error) if is_closed(&error) => return,
+                Err(_) => return,
+            }
+        };
+        let _ = token;
+
+        let (outbound, receiver) = mpsc::channel();
+        let client_id = self.next_client_id.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            inner.clients.insert(
+                client_id,
+                ClientSubscriptions {
+                    outbound,
+                    prs: HashSet::new(),
+                },
+            );
+        }
+
+        if send_json(&mut websocket, &json!({"type": "auth", "ok": true})).is_err() {
+            self.inner
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clients
+                .remove(&client_id);
+            return;
+        }
+        if websocket.get_mut().set_nonblocking(true).is_err() {
+            self.inner
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clients
+                .remove(&client_id);
+            return;
+        }
+
+        'connection: loop {
+            while let Ok(payload) = receiver.try_recv() {
+                if send_json(&mut websocket, &payload).is_err() {
+                    break 'connection;
+                }
+            }
+            match websocket.read() {
+                Ok(Message::Text(text)) => {
+                    let response = self.handle_client_text(client_id, text.as_str());
+                    if send_json(&mut websocket, &response).is_err() {
+                        break;
+                    }
+                }
+                Ok(Message::Close(_)) => {
+                    let _ = websocket.flush();
+                    break;
+                }
+                Ok(_) => {}
+                Err(error) if is_would_block(&error) => {}
+                Err(error) if is_closed(&error) => break,
+                Err(_) => break,
+            }
+            match websocket.flush() {
+                Ok(()) => {}
+                Err(error) if is_would_block(&error) => {}
+                Err(_) => break,
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clients
+            .remove(&client_id);
+    }
+
+    fn route_http(&self, method: &str, target: &str) -> (u16, Value) {
         let path = target.split('?').next().unwrap_or(target);
         if path == "/health" {
             if method != "GET" {
@@ -364,25 +451,36 @@ impl ServerState {
                 json!({"ok": true, "service": "slick-gh-helper-server", "version": 1}),
             );
         }
-        if path == "/status" {
-            if method != "POST" {
-                return (405, json!({"ok": false, "reason": "method-not-allowed"}));
-            }
-            if !self.authorized(authorization) {
-                return (
-                    401,
-                    json!({"ok": false, "reason": "unauthorized", "message": "Invalid or missing server token."}),
-                );
-            }
-            return self.handle_status(body);
-        }
         (404, json!({"ok": false, "reason": "not-found"}))
+    }
+
+    fn broadcast_statuses(&self, statuses: &[(PrKey, PrStatus)]) {
+        if statuses.is_empty() {
+            return;
+        }
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for client in inner.clients.values() {
+            let mut payload = Map::new();
+            for (pr, status) in statuses {
+                if client.prs.contains(pr) {
+                    payload.insert(pr.key(), status.to_json());
+                }
+            }
+            if !payload.is_empty() {
+                let _ = client
+                    .outbound
+                    .send(json!({"type": "statuses", "statuses": payload}));
+            }
+        }
     }
 
     fn run_fetch_batch(&self, batch: Vec<PrKey>, is_new: bool) {
         let result = fetch_batch(self.runner.as_ref(), &batch);
         let now_ms = current_time_ms();
-        let mut updates: Vec<(PrKey, Option<crate::model::PrStatus>)> = Vec::new();
+        let mut updates: Vec<(PrKey, Option<PrStatus>)> = Vec::new();
         match result {
             Ok(results) => {
                 for pr in &batch {
@@ -417,38 +515,48 @@ impl ServerState {
             }
         }
 
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        for (pr, status) in updates {
-            match status {
-                Some(status) => {
-                    inner.statuses.insert(
-                        pr.clone(),
-                        StoredStatus {
-                            status,
-                            fetched_at_ms: now_ms,
-                        },
-                    );
-                }
-                None if !is_new => {
-                    if let Some(entry) = inner.statuses.get_mut(&pr) {
-                        entry.fetched_at_ms = now_ms;
+        let mut changed = Vec::new();
+        {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            for (pr, status) in &updates {
+                match status {
+                    Some(status) => {
+                        inner.statuses.insert(
+                            pr.clone(),
+                            StoredStatus {
+                                status: status.clone(),
+                                fetched_at_ms: now_ms,
+                            },
+                        );
+                        changed.push((pr.clone(), status.clone()));
                     }
+                    None if !is_new => {
+                        if let Some(entry) = inner.statuses.get_mut(pr) {
+                            entry.fetched_at_ms = now_ms;
+                        }
+                    }
+                    None => {}
                 }
-                None => {}
+                if is_new {
+                    inner.in_flight.remove(pr);
+                }
             }
             if is_new {
-                inner.in_flight.remove(&pr);
+                let retry_deadline =
+                    Instant::now() + Duration::from_millis(self.config.low_approval_poll_ms);
+                for (pr, status) in &updates {
+                    if status.is_none()
+                        && inner.clients.values().any(|client| client.prs.contains(pr))
+                    {
+                        inner.retry_new.insert(pr.clone(), retry_deadline);
+                    }
+                }
             }
         }
-        if is_new {
-            for pr in &batch {
-                inner.in_flight.remove(pr);
-            }
-        }
-        self.notify.notify_all();
+        self.broadcast_statuses(&changed);
     }
 
     fn scheduler_tick(&self) {
@@ -489,6 +597,52 @@ impl ServerState {
             return;
         }
 
+        let retry_batch = {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let subscribed: HashSet<PrKey> = inner
+                .clients
+                .values()
+                .flat_map(|client| client.prs.iter().cloned())
+                .collect();
+            let stale: Vec<PrKey> = inner
+                .retry_new
+                .keys()
+                .filter(|pr| !subscribed.contains(*pr))
+                .cloned()
+                .collect();
+            for pr in stale {
+                inner.retry_new.remove(&pr);
+            }
+            let due: Vec<PrKey> = inner
+                .retry_new
+                .iter()
+                .filter(|(pr, deadline)| **deadline <= now_instant && subscribed.contains(*pr))
+                .map(|(pr, _)| pr.clone())
+                .collect();
+            let mut batch = Vec::new();
+            for pr in due {
+                inner.retry_new.remove(&pr);
+                if !inner.statuses.contains_key(&pr)
+                    && !inner.in_flight.contains(&pr)
+                    && !inner.pending_new.contains(&pr)
+                    && inner.in_flight.insert(pr.clone())
+                {
+                    batch.push(pr);
+                    if batch.len() >= MAX_BATCH_SIZE {
+                        break;
+                    }
+                }
+            }
+            batch
+        };
+        if !retry_batch.is_empty() {
+            self.run_fetch_batch(retry_batch, true);
+            return;
+        }
+
         let now_ms = current_time_ms();
         let known_batch = {
             let inner = self
@@ -509,6 +663,31 @@ impl ServerState {
     }
 }
 
+fn websocket_key(request: &HttpRequest) -> Result<String, String> {
+    if request.method != "GET" {
+        return Err("WebSocket upgrade requires GET.".into());
+    }
+    let upgrade = request.header("upgrade").unwrap_or("");
+    if !upgrade.eq_ignore_ascii_case("websocket") {
+        return Err("Missing WebSocket Upgrade header.".into());
+    }
+    let connection = request.header("connection").unwrap_or("");
+    if !connection
+        .split(',')
+        .any(|part| part.trim().eq_ignore_ascii_case("upgrade"))
+    {
+        return Err("Missing Connection: Upgrade header.".into());
+    }
+    if request.header("sec-websocket-version") != Some("13") {
+        return Err("Unsupported WebSocket version.".into());
+    }
+    request
+        .header("sec-websocket-key")
+        .map(|key| key.trim().to_string())
+        .filter(|key| !key.is_empty())
+        .ok_or_else(|| "Missing Sec-WebSocket-Key header.".into())
+}
+
 fn handle_connection(state: Arc<ServerState>, mut stream: TcpStream) {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
@@ -523,30 +702,38 @@ fn handle_connection(state: Arc<ServerState>, mut stream: TcpStream) {
             return;
         }
     };
-    let (status, payload) = state.route(
-        &request.method,
-        &request.target,
-        request.authorization.as_deref(),
-        &request.body,
-    );
+    let path = request.target.split('?').next().unwrap_or(&request.target);
+    if path == "/ws" {
+        let key = match websocket_key(&request) {
+            Ok(key) => key,
+            Err(message) => {
+                send_response(
+                    &mut stream,
+                    400,
+                    &json!({"ok": false, "reason": "bad-request", "message": message}),
+                );
+                return;
+            }
+        };
+        if let Err(error) = write_handshake(&mut stream, &key) {
+            eprintln!("[gh-helper-server] {error}");
+            return;
+        }
+        let websocket = create_websocket(stream);
+        state.handle_websocket(websocket);
+        return;
+    }
+    let (status, payload) = state.route_http(&request.method, &request.target);
     send_response(&mut stream, status, &payload);
 }
 
-pub fn run_server_with_runner(
-    config: ServerConfig,
-    token: String,
-    runner: Box<dyn GraphqlRunner>,
+fn serve_listener(
+    state: Arc<ServerState>,
+    listener: TcpListener,
+    tick_ms: u64,
 ) -> Result<(), String> {
-    let state = Arc::new(ServerState::open(config.clone(), token, runner)?);
-    let listener = TcpListener::bind(format!("{}:{}", config.bind, config.port))
-        .map_err(|error| format!("Could not bind server: {error}"))?;
-    println!(
-        "[gh-helper-server] listening on http://{}:{}",
-        config.bind, config.port
-    );
-
     let scheduler_state = Arc::clone(&state);
-    let tick_ms = config.tick_ms.max(1);
+    let tick_ms = tick_ms.max(1);
     thread::spawn(move || loop {
         thread::sleep(Duration::from_millis(tick_ms));
         scheduler_state.scheduler_tick();
@@ -571,6 +758,21 @@ pub fn run_server_with_runner(
     Ok(())
 }
 
+pub fn run_server_with_runner(
+    config: ServerConfig,
+    token: String,
+    runner: Box<dyn GraphqlRunner>,
+) -> Result<(), String> {
+    let state = Arc::new(ServerState::open(config.clone(), token, runner)?);
+    let listener = TcpListener::bind(format!("{}:{}", config.bind, config.port))
+        .map_err(|error| format!("Could not bind server: {error}"))?;
+    println!(
+        "[gh-helper-server] listening on http://{}:{} (WebSocket /ws)",
+        config.bind, config.port
+    );
+    serve_listener(state, listener, config.tick_ms)
+}
+
 pub fn run_server(config: ServerConfig, token: String) -> Result<(), String> {
     run_server_with_runner(config, token, system_runner())
 }
@@ -586,7 +788,6 @@ pub fn main_from_env() -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::sync::atomic::AtomicBool;
     use std::sync::Mutex;
 
     struct FakeRunner {
@@ -679,22 +880,74 @@ mod tests {
             bind: "127.0.0.1".to_string(),
             port: 0,
             data_dir: dir.to_path_buf(),
-            new_pr_debounce_ms: 40,
+            new_pr_debounce_ms: 60,
             low_approval_poll_ms: 20_000,
             high_approval_poll_ms: 300_000,
-            request_wait_ms: 2_000,
             tick_ms: 5,
         }
     }
 
-    fn request_body(numbers: &[u64]) -> Vec<u8> {
-        let prs: Vec<Value> = numbers
-            .iter()
-            .map(|number| {
-                json!({"host": "github.com", "owner": "acme", "repo": "app", "number": number})
-            })
-            .collect();
-        serde_json::to_vec(&json!({"prs": prs})).unwrap()
+    fn start_test_server(
+        dir: &Path,
+        runner: Box<dyn GraphqlRunner>,
+    ) -> String {
+        let state = Arc::new(
+            ServerState::open(test_config(dir), "secret-token".into(), runner).unwrap(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let _ = serve_listener(state, listener, 5);
+        });
+        format!("ws://{addr}/ws")
+    }
+
+    fn ws_connect(url: &str) -> WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>> {
+        let (websocket, _) = tungstenite::connect(url).unwrap();
+        websocket
+    }
+
+    fn ws_send_json(
+        websocket: &mut WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>,
+        payload: &Value,
+    ) {
+        websocket
+            .send(Message::text(payload.to_string()))
+            .unwrap();
+    }
+
+    fn ws_read_json(
+        websocket: &mut WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>,
+    ) -> Value {
+        loop {
+            match websocket.read().unwrap() {
+                Message::Text(text) => {
+                    return serde_json::from_str(text.as_str()).unwrap();
+                }
+                Message::Close(_) => panic!("WebSocket closed before message"),
+                _ => {}
+            }
+        }
+    }
+
+    fn ws_read_statuses_until(
+        websocket: &mut WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>,
+        keys: &[&str],
+    ) -> Value {
+        loop {
+            let message = ws_read_json(websocket);
+            if message.get("type").and_then(Value::as_str) != Some("statuses") {
+                continue;
+            }
+            let statuses = message.get("statuses").and_then(Value::as_object).unwrap();
+            if keys.iter().all(|key| statuses.contains_key(*key)) {
+                return message;
+            }
+        }
+    }
+
+    fn pr_json(number: u64) -> Value {
+        json!({"host": "github.com", "owner": "acme", "repo": "app", "number": number})
     }
 
     #[test]
@@ -708,94 +961,79 @@ mod tests {
     }
 
     #[test]
-    fn requires_bearer_token_for_status_requests() {
-        let dir = temp_dir("auth");
+    fn health_route_works_without_auth_and_status_http_route_is_gone() {
+        let dir = temp_dir("health");
         let runner = Box::new(FakeRunner {
             requests: Arc::new(Mutex::new(Vec::new())),
             open_counter: Mutex::new(0),
         });
         let state = ServerState::open(test_config(&dir), "secret-token".into(), runner).unwrap();
-        let body = request_body(&[1]);
-        assert_eq!(state.route("POST", "/status", None, &body).0, 401);
-        assert_eq!(
-            state.route("POST", "/status", Some("Bearer wrong"), &body).0,
-            401
-        );
-        assert_eq!(state.route("GET", "/health", None, b"").0, 200);
-        let (status, payload) = state.route(
-            "POST",
-            "/status",
-            Some("Bearer secret-token"),
-            &request_body(&[]),
-        );
-        assert_eq!(status, 200);
-        assert_eq!(payload["statuses"].as_object().unwrap().len(), 0);
+        assert_eq!(state.route_http("GET", "/health").0, 200);
+        assert_eq!(state.route_http("GET", "/status").0, 404);
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn coalesces_nearby_new_pr_requests_into_one_graphql_batch() {
+    fn websocket_rejects_wrong_token_and_accepts_valid_auth() {
+        let dir = temp_dir("auth");
+        let runner = Box::new(FakeRunner {
+            requests: Arc::new(Mutex::new(Vec::new())),
+            open_counter: Mutex::new(0),
+        });
+        let url = start_test_server(&dir, runner);
+
+        let mut rejected = ws_connect(&url);
+        ws_send_json(&mut rejected, &json!({"type": "auth", "token": "wrong"}));
+        let reply = ws_read_json(&mut rejected);
+        assert_eq!(reply["type"], "error");
+        assert_eq!(reply["reason"], "unauthorized");
+
+        let mut accepted = ws_connect(&url);
+        ws_send_json(
+            &mut accepted,
+            &json!({"type": "auth", "token": "secret-token"}),
+        );
+        let reply = ws_read_json(&mut accepted);
+        assert_eq!(reply["type"], "auth");
+        assert_eq!(reply["ok"], true);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn coalesces_nearby_watches_and_pushes_batched_graphql_statuses() {
         let dir = temp_dir("batch");
         let requests = Arc::new(Mutex::new(Vec::new()));
         let runner = Box::new(FakeRunner {
             requests: Arc::clone(&requests),
             open_counter: Mutex::new(0),
         });
-        let state = Arc::new(
-            ServerState::open(test_config(&dir), "secret-token".into(), runner).unwrap(),
+        let url = start_test_server(&dir, runner);
+        let mut client = ws_connect(&url);
+        ws_send_json(
+            &mut client,
+            &json!({"type": "auth", "token": "secret-token"}),
         );
-        let stop = Arc::new(AtomicBool::new(false));
-        let scheduler_state = Arc::clone(&state);
-        let scheduler_stop = Arc::clone(&stop);
-        let scheduler = thread::spawn(move || {
-            while !scheduler_stop.load(Ordering::SeqCst) {
-                thread::sleep(Duration::from_millis(5));
-                scheduler_state.scheduler_tick();
-            }
-        });
+        assert_eq!(ws_read_json(&mut client)["ok"], true);
 
-        let first_state = Arc::clone(&state);
-        let first = thread::spawn(move || {
-            first_state.route(
-                "POST",
-                "/status",
-                Some("Bearer secret-token"),
-                &request_body(&[1]),
-            )
-        });
-        while state
-            .inner
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .pending_new
-            .is_empty()
-        {
-            thread::sleep(Duration::from_millis(2));
-        }
-        let second = state.route(
-            "POST",
-            "/status",
-            Some("Bearer secret-token"),
-            &request_body(&[2]),
+        ws_send_json(&mut client, &json!({"type": "watch", "prs": [pr_json(1)]}));
+        let first = ws_read_json(&mut client);
+        assert_eq!(first["type"], "statuses");
+        assert_eq!(first["statuses"].as_object().unwrap().len(), 0);
+        ws_send_json(
+            &mut client,
+            &json!({"type": "watch", "prs": [pr_json(1), pr_json(2)]}),
         );
-        let first = first.join().unwrap();
-        assert_eq!(first.0, 200);
-        assert_eq!(second.0, 200);
-        assert_eq!(first.1["statuses"]["github.com/acme/app#1"]["state"], "open");
-        assert_eq!(
-            second.1["statuses"]["github.com/acme/app#2"]["approvals"],
-            2
-        );
-        stop.store(true, Ordering::SeqCst);
-        scheduler.join().unwrap();
+        let second = ws_read_json(&mut client);
+        assert_eq!(second["type"], "statuses");
+        assert_eq!(second["statuses"].as_object().unwrap().len(), 0);
 
-        {
-            let inner = state
-                .inner
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            assert_eq!(inner.statuses.len(), 2);
-        }
+        let pushed = ws_read_statuses_until(
+            &mut client,
+            &["github.com/acme/app#1", "github.com/acme/app#2"],
+        );
+        assert_eq!(pushed["statuses"]["github.com/acme/app#1"]["state"], "open");
+        assert_eq!(pushed["statuses"]["github.com/acme/app#2"]["approvals"], 2);
+
         let recorded = requests
             .lock()
             .unwrap_or_else(|error| error.into_inner());
@@ -803,13 +1041,34 @@ mod tests {
         let variables = recorded[0].variables.as_object().unwrap();
         assert!(variables.contains_key("owner0"));
         assert!(variables.contains_key("owner1"));
+
+        let mut cached_client = ws_connect(&url);
+        ws_send_json(
+            &mut cached_client,
+            &json!({"type": "auth", "token": "secret-token"}),
+        );
+        assert_eq!(ws_read_json(&mut cached_client)["ok"], true);
+        ws_send_json(
+            &mut cached_client,
+            &json!({"type": "watch", "prs": [pr_json(1), pr_json(2)]}),
+        );
+        let cached = ws_read_json(&mut cached_client);
+        assert_eq!(cached["type"], "statuses");
+        assert_eq!(
+            cached["statuses"]["github.com/acme/app#1"]["state"],
+            "open"
+        );
+        assert_eq!(
+            cached["statuses"]["github.com/acme/app#2"]["approvals"],
+            2
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn skips_refreshing_merged_and_high_approval_prs_until_due() {
         let open = StoredStatus {
-            status: crate::model::PrStatus {
+            status: PrStatus {
                 state: "open".into(),
                 merged: false,
                 approvals: 0,
@@ -819,7 +1078,7 @@ mod tests {
             fetched_at_ms: 1_000,
         };
         let high = StoredStatus {
-            status: crate::model::PrStatus {
+            status: PrStatus {
                 state: "open".into(),
                 merged: false,
                 approvals: 2,
@@ -829,7 +1088,7 @@ mod tests {
             fetched_at_ms: 1_000,
         };
         let merged = StoredStatus {
-            status: crate::model::PrStatus {
+            status: PrStatus {
                 state: "merged".into(),
                 merged: true,
                 approvals: 0,

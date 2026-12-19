@@ -907,90 +907,143 @@ test('shows cached badges for old messages without refetching', async () => {
   clearFakeIntervals();
 });
 
-test('server mode batches all PRs in one request and polls the server cache', async () => {
+test('server mode connects over WebSocket and receives pushed statuses without polling', async () => {
   clearFakeIntervals();
-  const serverRequests: { prs: { host: string; owner: string; repo: string; number: number }[] }[] = [];
-  const harness = createHarness(
-    (url, init) => {
-      assert.equal(url, 'http://localhost:47822/status');
-      const headers = init?.headers as Record<string, string>;
-      assert.equal(headers.authorization, 'Bearer secret-token');
-      const body = JSON.parse(String(init?.body ?? '{}')) as {
-        prs: { host: string; owner: string; repo: string; number: number }[];
-      };
-      serverRequests.push(body);
-      const statuses: Record<string, unknown> = {};
-      for (const item of body.prs) {
-        const key = `${item.host}/${item.owner.toLowerCase()}/${item.repo.toLowerCase()}#${item.number}`;
-        statuses[key] = {
-          state: 'open',
-          merged: false,
-          approvals: 2,
-          branch: 'main',
-          sourceBranch: `feature/${item.number}`,
-        };
-      }
-      return jsonResponse({ ok: true, statuses });
-    },
-    new Map(),
-    {
-      mode: 'server',
-      serverUrl: 'http://localhost:47822/',
-      serverToken: 'secret-token',
-      showBranches: true,
-    },
-  );
-  harness.plugin.start();
-  const msg = {
-    ts: String(Date.now() / 1000),
-    text: 'https://github.com/acme/app/pull/120 https://github.com/acme/app/pull/121',
-  };
-  const attempt = harness.render('MessageText', { msg });
-  attempt.runEffects();
-  await settle();
-  assert.equal(serverRequests.length, 1);
-  assert.deepEqual(
-    serverRequests[0]!.prs.map((item) => item.number).sort((a, b) => a - b),
-    [120, 121],
-  );
-  const tree = harness.render('MessageText', { msg });
-  const badges = findBadges(tree.badges);
-  assert.equal(badges.length, 2);
-  for (const [index, number] of [120, 121].entries()) {
-    const content = badges[index]!.children[0] as ReactNode;
-    assert.equal(content.props.className, 'slick-gh-helper-badge-content');
-    const label = content.children[0] as ReactNode;
-    assert.equal(label.props.className, 'slick-gh-helper-badge-label');
-    assert.equal(textContent(label), 'app - 2 approvals');
-    const repo = label.children[0] as ReactNode;
-    assert.equal(repo.props.className, 'slick-gh-helper-badge-repo');
-    assert.equal(repo.children[0], 'app');
-    assert.equal(
-      (content.children[1] as ReactNode).children[0],
-      `main <- feature/${number}`,
-    );
+  const sockets: FakeServerSocket[] = [];
+  class FakeServerSocket {
+    readyState = 0;
+    readonly url: string;
+    readonly sent: Record<string, unknown>[] = [];
+    private readonly listeners = new Map<string, ((event: unknown) => void)[]>();
+
+    constructor(url: string) {
+      this.url = url;
+      sockets.push(this);
+    }
+
+    addEventListener(type: string, listener: (event: unknown) => void) {
+      const list = this.listeners.get(type) ?? [];
+      list.push(listener);
+      this.listeners.set(type, list);
+    }
+
+    send(data: string) {
+      assert.equal(this.readyState, 1, 'send requires an open socket');
+      this.sent.push(JSON.parse(data) as Record<string, unknown>);
+    }
+
+    close() {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      this.emit('close', {});
+    }
+
+    open() {
+      this.readyState = 1;
+      this.emit('open', {});
+    }
+
+    message(payload: unknown) {
+      this.emit('message', { data: JSON.stringify(payload) });
+    }
+
+    private emit(type: string, event: unknown) {
+      for (const listener of this.listeners.get(type) ?? []) listener(event);
+    }
   }
-  assert.deepEqual(
-    [...fakeIntervals.values()].map((handler) => handler.delay),
-    [20_000],
-  );
-  assert.ok(
-    harness.storage.has('cache:pr-status:github.com/acme/app#120|server'),
-  );
 
-  tickFakeIntervals();
-  await settle();
-  assert.equal(serverRequests.length, 2);
+  const originalWebSocket = (globalThis as { WebSocket?: unknown }).WebSocket;
+  (globalThis as { WebSocket?: unknown }).WebSocket = FakeServerSocket;
+  let harness: Harness | null = null;
+  try {
+    harness = createHarness(
+      () => {
+        throw new Error('server mode must not use HTTP fetch');
+      },
+      new Map(),
+      {
+        mode: 'server',
+        serverUrl: 'http://localhost:47822/',
+        serverToken: 'secret-token',
+        showBranches: true,
+      },
+    );
+    harness.plugin.start();
+    const msg = {
+      ts: String(Date.now() / 1000),
+      text: 'https://github.com/acme/app/pull/120 https://github.com/acme/app/pull/121',
+    };
+    const attempt = harness.render('MessageText', { msg });
+    attempt.runEffects();
+    await settle();
 
-  const oldMsg = {
-    ts: String((Date.now() - 15 * 24 * 60 * 60 * 1000) / 1000),
-    text: 'https://github.com/acme/app/pull/122',
-  };
-  const oldAttempt = harness.render('MessageText', { msg: oldMsg });
-  oldAttempt.runEffects();
-  await settle();
-  assert.equal(serverRequests.length, 2);
-  clearFakeIntervals();
+    assert.equal(sockets.length, 1);
+    const socket = sockets[0]!;
+    assert.equal(socket.url, 'ws://localhost:47822/ws');
+    socket.open();
+    assert.deepEqual(socket.sent[0], { type: 'auth', token: 'secret-token' });
+    socket.message({ type: 'auth', ok: true });
+    const watch = socket.sent[1] as {
+      type: string;
+      prs: { host: string; owner: string; repo: string; number: number }[];
+    };
+    assert.equal(watch.type, 'watch');
+    assert.deepEqual(
+      watch.prs.map((item) => item.number).sort((a, b) => a - b),
+      [120, 121],
+    );
+
+    const statuses: Record<string, unknown> = {};
+    for (const number of [120, 121]) {
+      statuses[`github.com/acme/app#${number}`] = {
+        state: 'open',
+        merged: false,
+        approvals: 2,
+        branch: 'main',
+        sourceBranch: `feature/${number}`,
+      };
+    }
+    socket.message({ type: 'statuses', statuses });
+    await settle();
+
+    const tree = harness.render('MessageText', { msg });
+    const badges = findBadges(tree.badges);
+    assert.equal(badges.length, 2);
+    for (const [index, number] of [120, 121].entries()) {
+      const content = badges[index]!.children[0] as ReactNode;
+      assert.equal(content.props.className, 'slick-gh-helper-badge-content');
+      const label = content.children[0] as ReactNode;
+      assert.equal(label.props.className, 'slick-gh-helper-badge-label');
+      assert.equal(textContent(label), 'app - 2 approvals');
+      const repo = label.children[0] as ReactNode;
+      assert.equal(repo.props.className, 'slick-gh-helper-badge-repo');
+      assert.equal(repo.children[0], 'app');
+      assert.equal(
+        (content.children[1] as ReactNode).children[0],
+        `main <- feature/${number}`,
+      );
+    }
+    assert.equal(fakeIntervals.size, 0, 'server mode must not poll on an interval');
+    assert.ok(
+      harness.storage.has('cache:pr-status:github.com/acme/app#120|server'),
+    );
+    assert.equal(harness.fetchCalls.length, 0);
+
+    const sentBeforeOldMessage = socket.sent.length;
+    const oldMsg = {
+      ts: String((Date.now() - 15 * 24 * 60 * 60 * 1000) / 1000),
+      text: 'https://github.com/acme/app/pull/122',
+    };
+    const oldAttempt = harness.render('MessageText', { msg: oldMsg });
+    oldAttempt.runEffects();
+    await settle();
+    assert.equal(socket.sent.length, sentBeforeOldMessage);
+    assert.equal(harness.fetchCalls.length, 0);
+  } finally {
+    harness?.plugin.stop();
+    (globalThis as { WebSocket?: unknown }).WebSocket = originalWebSocket;
+    clearFakeIntervals();
+  }
 });
 
 test('bridge mode skips and negatively caches repos with no accessible account', async () => {

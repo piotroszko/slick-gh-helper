@@ -412,77 +412,198 @@ async function fetchPrStatus(fetchFn, pr, token) {
 function isObject2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-function serverEndpoint(baseUrl) {
+var RECONNECT_MIN_MS = 1e3;
+var RECONNECT_MAX_MS = 3e4;
+function serverSocketUrl(baseUrl) {
   let parsed;
   try {
     parsed = new URL(baseUrl.trim());
   } catch {
     return null;
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-  return `${parsed.href.replace(/\/+$/, "")}/status`;
+  if (parsed.protocol === "http:") parsed.protocol = "ws:";
+  else if (parsed.protocol === "https:") parsed.protocol = "wss:";
+  else return null;
+  parsed.search = "";
+  parsed.hash = "";
+  parsed.pathname = `${parsed.pathname.replace(/\/+$/, "")}/ws`;
+  return parsed.href;
 }
-async function lookupServerPrs(fetchFn, baseUrl, token, prs) {
-  if (!prs.length) return { kind: "ok", statuses: {} };
-  const endpoint = serverEndpoint(baseUrl);
-  if (!endpoint) return { kind: "unavailable", message: "Invalid server URL." };
-  let response;
-  try {
-    response = await fetchFn(endpoint, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${token.trim()}`
-      },
-      body: JSON.stringify({
-        prs: prs.map((pr) => ({
-          host: pr.host,
-          owner: pr.owner,
-          repo: pr.repo,
-          number: pr.number
-        }))
-      })
+function defaultSocketFactory(url) {
+  const Ctor = globalThis.WebSocket;
+  if (typeof Ctor !== "function") throw new Error("WebSocket is not available.");
+  return new Ctor(url);
+}
+var ServerWebSocketClient = class {
+  url;
+  token;
+  onStatuses;
+  log;
+  socketFactory;
+  watches = /* @__PURE__ */ new Map();
+  socket = null;
+  authenticated = false;
+  stopped = false;
+  fatalAuth = false;
+  reconnectTimer = null;
+  reconnectDelayMs = RECONNECT_MIN_MS;
+  constructor(baseUrl, token, onStatuses, log = () => {
+  }, socketFactory = defaultSocketFactory) {
+    this.url = serverSocketUrl(baseUrl);
+    this.token = token.trim();
+    this.onStatuses = onStatuses;
+    this.log = log;
+    this.socketFactory = socketFactory;
+  }
+  watch(key, prs) {
+    this.watches.set(key, prs);
+    this.ensureConnected();
+    this.sendWatch();
+    return () => {
+      if (!this.watches.delete(key)) return;
+      this.sendWatch();
+    };
+  }
+  stop() {
+    this.stopped = true;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    const socket = this.socket;
+    this.socket = null;
+    this.authenticated = false;
+    this.watches.clear();
+    if (socket) {
+      try {
+        socket.close();
+      } catch {
+      }
+    }
+  }
+  ensureConnected() {
+    if (this.stopped || this.fatalAuth || this.socket) return;
+    if (!this.url) {
+      this.log("Server PR lookup failed:", "Invalid server URL.");
+      return;
+    }
+    let socket;
+    try {
+      socket = this.socketFactory(this.url);
+    } catch (error) {
+      this.log(
+        "Server PR lookup failed:",
+        error instanceof Error ? error.message : error
+      );
+      this.scheduleReconnect();
+      return;
+    }
+    this.socket = socket;
+    this.authenticated = false;
+    socket.addEventListener("open", () => {
+      if (this.socket !== socket) return;
+      this.sendRaw({ type: "auth", token: this.token });
     });
-  } catch (error) {
-    return {
-      kind: "unavailable",
-      message: error instanceof Error ? error.message : "Server request failed."
-    };
+    socket.addEventListener("message", (event) => {
+      if (this.socket !== socket) return;
+      this.handleMessage(socket, event);
+    });
+    socket.addEventListener("close", () => {
+      if (this.socket !== socket) return;
+      this.socket = null;
+      this.authenticated = false;
+      if (!this.stopped && !this.fatalAuth) this.scheduleReconnect();
+    });
+    socket.addEventListener("error", () => {
+    });
   }
-  let data;
-  try {
-    data = JSON.parse(response.body);
-  } catch {
-    return {
-      kind: "unavailable",
-      message: `Server returned HTTP ${response.status} with invalid JSON.`
-    };
-  }
-  if (!isObject2(data)) {
-    return { kind: "unavailable", message: `Server returned HTTP ${response.status}.` };
-  }
-  if (data.ok === true) {
-    if (!isObject2(data.statuses)) {
-      return { kind: "unavailable", message: "Server response was malformed." };
+  handleMessage(socket, event) {
+    const data = isObject2(event) && typeof event.data === "string" ? event.data : null;
+    if (data === null) return;
+    let parsed;
+    try {
+      parsed = JSON.parse(data);
+    } catch {
+      return;
     }
-    const statuses = {};
-    for (const pr of prs) {
-      const raw = data.statuses[pr.key];
-      if (raw === void 0) continue;
-      const status = parsePrStatus(raw);
-      if (status) statuses[pr.key] = status;
+    if (!isObject2(parsed)) return;
+    if (parsed.type === "auth") {
+      if (parsed.ok === true) {
+        this.authenticated = true;
+        this.reconnectDelayMs = RECONNECT_MIN_MS;
+        this.sendWatch();
+      }
+      return;
     }
-    return { kind: "ok", statuses };
+    if (parsed.type === "statuses") {
+      if (!this.authenticated || !isObject2(parsed.statuses)) return;
+      const statuses = {};
+      for (const [key, value] of Object.entries(parsed.statuses)) {
+        const status = parsePrStatus(value);
+        if (status) statuses[key] = status;
+      }
+      if (Object.keys(statuses).length) this.onStatuses(statuses);
+      return;
+    }
+    if (parsed.type === "error") {
+      const reason = typeof parsed.reason === "string" ? parsed.reason : "";
+      const message = typeof parsed.message === "string" && parsed.message ? parsed.message : reason || "Server rejected the WebSocket request.";
+      if (reason === "unauthorized") {
+        this.fatalAuth = true;
+        this.log("Server rejected auth token:", message);
+        try {
+          socket.close();
+        } catch {
+        }
+      } else {
+        this.log("Server PR lookup failed:", message);
+      }
+    }
   }
-  if (response.status === 401 || response.status === 403 || data.reason === "unauthorized") {
-    return {
-      kind: "unavailable",
-      message: `Server rejected auth token (HTTP ${response.status}).`
-    };
+  sendWatch() {
+    const socket = this.socket;
+    if (!socket || !this.authenticated || socket.readyState !== 1) return;
+    const seen = /* @__PURE__ */ new Set();
+    const prs = [];
+    for (const list of this.watches.values()) {
+      for (const pr of list) {
+        if (seen.has(pr.key)) continue;
+        seen.add(pr.key);
+        prs.push(pr);
+      }
+    }
+    this.sendRaw({
+      type: "watch",
+      prs: prs.map((pr) => ({
+        host: pr.host,
+        owner: pr.owner,
+        repo: pr.repo,
+        number: pr.number
+      }))
+    });
   }
-  const message = typeof data.message === "string" && data.message ? data.message : typeof data.reason === "string" && data.reason ? data.reason : `Server returned HTTP ${response.status}.`;
-  return { kind: "unavailable", message };
-}
+  sendRaw(payload) {
+    const socket = this.socket;
+    if (!socket || socket.readyState !== 1) return;
+    try {
+      socket.send(JSON.stringify(payload));
+    } catch (error) {
+      this.log(
+        "Server PR lookup failed:",
+        error instanceof Error ? error.message : error
+      );
+    }
+  }
+  scheduleReconnect() {
+    if (this.stopped || this.fatalAuth || this.reconnectTimer !== null) return;
+    const delay = this.reconnectDelayMs;
+    this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, RECONNECT_MAX_MS);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.ensureConnected();
+    }, delay);
+  }
+};
 
 // src/plugins/GhHelper/meta.ts
 var id = "GhHelper";
@@ -534,7 +655,7 @@ var settings = {
   serverUrl: {
     type: "text",
     label: "Server URL",
-    description: "Base URL of the remote Rust GraphQL cache server, e.g. https://gh-helper.example.com or http://127.0.0.1:47822.",
+    description: "Base HTTP(S) URL of the remote Rust GraphQL server, e.g. https://gh-helper.example.com or http://127.0.0.1:47822. The plugin connects over WebSocket at /ws.",
     default: "http://127.0.0.1:47822",
     when: { setting: "mode", is: "server" }
   },
@@ -939,7 +1060,8 @@ var GhHelper = class extends import_slick.SlickPlugin {
   branchThresholds = parseBranchThresholds(settings.branchThresholds.default);
   showBranches = false;
   pending = /* @__PURE__ */ new Set();
-  serverPending = /* @__PURE__ */ new Set();
+  serverClient = null;
+  nextServerWatchId = 1;
   lastCheckedAt = /* @__PURE__ */ new Map();
   statusMemory = /* @__PURE__ */ new Map();
   statuses = new this.api.Store({});
@@ -956,11 +1078,8 @@ var GhHelper = class extends import_slick.SlickPlugin {
     const key = prs.map((pr) => pr.key).join("\n");
     React.useEffect(() => {
       if (this.config.mode === "server" && !cachedOnly) {
-        void this.lookupServerBatch(prs);
-        const timer2 = setInterval(() => {
-          void this.lookupServerBatch(prs);
-        }, this.refreshIntervalMs());
-        return () => clearInterval(timer2);
+        const client = this.ensureServerClient();
+        return client.watch(String(this.nextServerWatchId++), prs);
       }
       for (const pr of prs) void this.lookup(pr, false, cachedOnly);
       if (cachedOnly) return;
@@ -1039,7 +1158,8 @@ var GhHelper = class extends import_slick.SlickPlugin {
   }
   stop() {
     this.pending.clear();
-    this.serverPending.clear();
+    this.serverClient?.stop();
+    this.serverClient = null;
     this.lastCheckedAt.clear();
     this.statusMemory.clear();
   }
@@ -1177,37 +1297,21 @@ var GhHelper = class extends import_slick.SlickPlugin {
       });
     }
   }
-  async lookupServerBatch(prs) {
-    if (!this.api.isActive() || !prs.length) return;
-    const key = prs.map((pr) => pr.key).join("\n");
-    if (this.serverPending.has(key)) return;
-    this.serverPending.add(key);
-    try {
-      const result = await lookupServerPrs(
-        this.request,
-        String(this.config.serverUrl ?? ""),
-        String(this.config.serverToken ?? ""),
-        prs
-      );
-      if (!this.api.isActive() || result.kind !== "ok") {
-        if (result.kind === "unavailable") this.log("Server PR lookup failed:", result.message);
-        return;
-      }
-      for (const pr of prs) {
-        const status = result.statuses[pr.key];
-        if (!status) continue;
-        this.applyFetchedStatus(pr.key, status, false);
-        await this.writeStatusCache(`${pr.key}|${this.backendKey()}`, status);
-      }
-    } catch (error) {
-      if (error instanceof LookupCancelled) return;
-      this.log(
-        `Server lookup failed for ${prs.map((pr) => pr.url).join(", ")}:`,
-        error instanceof Error ? error.message : error
-      );
-    } finally {
-      this.serverPending.delete(key);
-    }
+  ensureServerClient() {
+    if (this.serverClient) return this.serverClient;
+    this.serverClient = new ServerWebSocketClient(
+      String(this.config.serverUrl ?? ""),
+      String(this.config.serverToken ?? ""),
+      (statuses) => {
+        if (!this.api.isActive()) return;
+        for (const [prKey, status] of Object.entries(statuses)) {
+          this.applyFetchedStatus(prKey, status, false);
+          void this.writeStatusCache(`${prKey}|server`, status);
+        }
+      },
+      (message, detail) => this.log(message, detail)
+    );
+    return this.serverClient;
   }
   async lookup(pr, forceRecheck = false, cachedOnly = false) {
     if (!this.api.isActive()) return;

@@ -54,7 +54,7 @@ export const settings = {
     type: 'text',
     label: 'Server URL',
     description:
-      'Base URL of the remote Rust GraphQL cache server, e.g. https://gh-helper.example.com or http://127.0.0.1:47822.',
+      'Base HTTP(S) URL of the remote Rust GraphQL server, e.g. https://gh-helper.example.com or http://127.0.0.1:47822. The plugin connects over WebSocket at /ws.',
     default: 'http://127.0.0.1:47822',
     when: { setting: 'mode', is: 'server' },
   },

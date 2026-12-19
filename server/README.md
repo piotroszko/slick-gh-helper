@@ -44,27 +44,34 @@ docker compose logs gh-helper-server
 
 Copy that token into the plugin setting **Server auth token** and set **Server URL** to `http://<host>:47822` (or your Coolify HTTPS domain pointing at the container port).
 
-## HTTP API
+## HTTP and WebSocket API
 
-`GET /health` — unauthenticated health check.
+`GET /health` — unauthenticated HTTP health check.
 
-`POST /status` — requires `Authorization: Bearer <server-token>`.
+`GET /ws` — WebSocket endpoint. The first message must authenticate:
 
-Request:
+```json
+{ "type": "auth", "token": "<server-token>" }
+```
+
+On success the server replies `{"type":"auth","ok":true}`. Unauthorized clients receive `{"type":"error","reason":"unauthorized",...}` and are disconnected.
+
+The client then sends its complete watched PR set; each `watch` message replaces the connection's subscriptions:
 
 ```json
 {
+  "type": "watch",
   "prs": [
     { "host": "github.com", "owner": "acme", "repo": "app", "number": 12 }
   ]
 }
 ```
 
-Response:
+The server replies immediately with cached statuses for known watched PRs, then pushes updates as new fetches or scheduled refreshes finish:
 
 ```json
 {
-  "ok": true,
+  "type": "statuses",
   "statuses": {
     "github.com/acme/app#12": {
       "state": "open",
@@ -77,6 +84,8 @@ Response:
 }
 ```
 
+`GET /status` is no longer served; the plugin uses only the WebSocket connection for PR statuses.
+
 ## Environment variables
 
 | Variable | Default | Meaning |
@@ -88,4 +97,3 @@ Response:
 | `GH_HELPER_NEW_PR_DEBOUNCE_MS` | `1000` | New-PR batching delay |
 | `GH_HELPER_LOW_APPROVAL_POLL_MS` | `20000` | Refresh interval for open/low-approval PRs |
 | `GH_HELPER_HIGH_APPROVAL_POLL_MS` | `300000` | Refresh interval for 2+ approval PRs |
-| `GH_HELPER_REQUEST_WAIT_MS` | `15000` | Max request wait for a new PR batch |

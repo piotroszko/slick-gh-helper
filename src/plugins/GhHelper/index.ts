@@ -1,7 +1,7 @@
 import { SlickPlugin, type SlickFetch, type SlackMessage } from '$slick';
 import { lookupPr } from './bridge.ts';
 import { authMode, fetchPrStatus, type FetchPrResult } from './github.ts';
-import { lookupServerPrs } from './server.ts';
+import { ServerWebSocketClient } from './server.ts';
 import * as meta from './meta.ts';
 import {
   DEFAULT_HOSTS,
@@ -271,7 +271,8 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
   private branchThresholds = parseBranchThresholds(meta.settings.branchThresholds.default);
   private showBranches = false;
   private readonly pending = new Set<string>();
-  private readonly serverPending = new Set<string>();
+  private serverClient: ServerWebSocketClient | null = null;
+  private nextServerWatchId = 1;
   private readonly lastCheckedAt = new Map<string, number>();
   private readonly statusMemory = new Map<string, { value: PrStatus | null; expires: number }>();
   private readonly statuses = new this.api.Store<Record<string, PrStatus>>({});
@@ -290,11 +291,8 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
     const key = prs.map((pr) => pr.key).join('\n');
     React.useEffect(() => {
       if (this.config.mode === 'server' && !cachedOnly) {
-        void this.lookupServerBatch(prs);
-        const timer = setInterval(() => {
-          void this.lookupServerBatch(prs);
-        }, this.refreshIntervalMs());
-        return () => clearInterval(timer);
+        const client = this.ensureServerClient();
+        return client.watch(String(this.nextServerWatchId++), prs);
       }
       for (const pr of prs) void this.lookup(pr, false, cachedOnly);
       if (cachedOnly) return;
@@ -401,7 +399,8 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
 
   stop() {
     this.pending.clear();
-    this.serverPending.clear();
+    this.serverClient?.stop();
+    this.serverClient = null;
     this.lastCheckedAt.clear();
     this.statusMemory.clear();
   }
@@ -572,37 +571,21 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
     }
   }
 
-  private async lookupServerBatch(prs: readonly PrRef[]) {
-    if (!this.api.isActive() || !prs.length) return;
-    const key = prs.map((pr) => pr.key).join('\n');
-    if (this.serverPending.has(key)) return;
-    this.serverPending.add(key);
-    try {
-      const result = await lookupServerPrs(
-        this.request,
-        String(this.config.serverUrl ?? ''),
-        String(this.config.serverToken ?? ''),
-        prs,
-      );
-      if (!this.api.isActive() || result.kind !== 'ok') {
-        if (result.kind === 'unavailable') this.log('Server PR lookup failed:', result.message);
-        return;
-      }
-      for (const pr of prs) {
-        const status = result.statuses[pr.key];
-        if (!status) continue;
-        this.applyFetchedStatus(pr.key, status, false);
-        await this.writeStatusCache(`${pr.key}|${this.backendKey()}`, status);
-      }
-    } catch (error) {
-      if (error instanceof LookupCancelled) return;
-      this.log(
-        `Server lookup failed for ${prs.map((pr) => pr.url).join(', ')}:`,
-        error instanceof Error ? error.message : error,
-      );
-    } finally {
-      this.serverPending.delete(key);
-    }
+  private ensureServerClient(): ServerWebSocketClient {
+    if (this.serverClient) return this.serverClient;
+    this.serverClient = new ServerWebSocketClient(
+      String(this.config.serverUrl ?? ''),
+      String(this.config.serverToken ?? ''),
+      (statuses) => {
+        if (!this.api.isActive()) return;
+        for (const [prKey, status] of Object.entries(statuses)) {
+          this.applyFetchedStatus(prKey, status, false);
+          void this.writeStatusCache(`${prKey}|server`, status);
+        }
+      },
+      (message, detail) => this.log(message, detail),
+    );
+    return this.serverClient;
   }
 
   private async lookup(pr: PrRef, forceRecheck = false, cachedOnly = false) {
