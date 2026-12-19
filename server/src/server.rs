@@ -1,20 +1,19 @@
 use crate::graphql::{fetch_batch, system_runner, GraphqlRunner, MAX_BATCH_SIZE};
-use crate::http::{read_http_request, send_response, HttpRequest};
 use crate::model::{PrKey, PrStatus};
 use crate::store::{Store, StoredStatus};
 use crate::validation::{valid_host, valid_segment};
-use crate::ws::{create_websocket, is_closed, is_would_block, send_json, write_handshake};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::State;
+use axum::response::Response;
+use axum::routing::get;
+use axum::{Json, Router};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::io::Read;
-use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tungstenite::protocol::WebSocket;
-use tungstenite::Message;
 
 pub const DEFAULT_BIND: &str = "0.0.0.0";
 pub const DEFAULT_PORT: u16 = 47822;
@@ -24,7 +23,6 @@ const DEFAULT_LOW_APPROVAL_POLL_MS: u64 = 20_000;
 const DEFAULT_HIGH_APPROVAL_POLL_MS: u64 = 5 * 60_000;
 const DEFAULT_TICK_MS: u64 = 100;
 const MAX_REQUEST_PRS: usize = 2000;
-const MAX_CONNECTIONS: usize = 64;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const TOKEN_FILE_NAME: &str = "auth-token";
 
@@ -96,21 +94,7 @@ impl ServerConfig {
 
 fn generate_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
-    let random = std::fs::File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut bytes));
-    if random.is_err() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos() as u64)
-            .unwrap_or(0);
-        let mut state = nanos ^ ((std::process::id() as u64) << 32) | 1;
-        for byte in &mut bytes {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            *byte = (state & 0xff) as u8;
-        }
-    }
+    getrandom::fill(&mut bytes).map_err(|error| format!("Could not generate auth token: {error}"))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
@@ -143,7 +127,7 @@ fn current_time_ms() -> i64 {
 }
 
 struct ClientSubscriptions {
-    outbound: mpsc::Sender<Value>,
+    outbound: tokio::sync::mpsc::UnboundedSender<Value>,
     prs: HashSet<PrKey>,
 }
 
@@ -325,133 +309,6 @@ impl ServerState {
         }
     }
 
-    fn handle_websocket(&self, mut websocket: WebSocket<TcpStream>) {
-        let deadline = Instant::now() + IO_TIMEOUT;
-        loop {
-            if Instant::now() >= deadline {
-                return;
-            }
-            match websocket.read() {
-                Ok(Message::Text(text)) => match parse_auth_token(text.as_str()) {
-                    Ok(token) => {
-                        if !self.authorized_token(&token) {
-                            let _ = send_json(
-                                &mut websocket,
-                                &ws_error("unauthorized", "Invalid or missing server token."),
-                            );
-                            let _ = websocket.close(None);
-                            let _ = websocket.flush();
-                            return;
-                        }
-                        break;
-                    }
-                    Err(message) => {
-                        let _ = send_json(
-                            &mut websocket,
-                            &ws_error("unauthorized", &message),
-                        );
-                        let _ = websocket.close(None);
-                        let _ = websocket.flush();
-                        return;
-                    }
-                },
-                Ok(Message::Close(_)) => {
-                    let _ = websocket.flush();
-                    return;
-                }
-                Ok(_) => {
-                    let _ = websocket.flush();
-                }
-                Err(error) if is_would_block(&error) => {
-                    let _ = websocket.flush();
-                }
-                Err(error) if is_closed(&error) => return,
-                Err(_) => return,
-            }
-        }
-
-        let (outbound, receiver) = mpsc::channel();
-        let client_id = self.next_client_id.fetch_add(1, Ordering::Relaxed);
-        {
-            let mut inner = self
-                .inner
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            inner.clients.insert(
-                client_id,
-                ClientSubscriptions {
-                    outbound,
-                    prs: HashSet::new(),
-                },
-            );
-        }
-
-        if send_json(&mut websocket, &json!({"type": "auth", "ok": true})).is_err() {
-            self.inner
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clients
-                .remove(&client_id);
-            return;
-        }
-        if websocket.get_mut().set_nonblocking(true).is_err() {
-            self.inner
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clients
-                .remove(&client_id);
-            return;
-        }
-
-        'connection: loop {
-            while let Ok(payload) = receiver.try_recv() {
-                if send_json(&mut websocket, &payload).is_err() {
-                    break 'connection;
-                }
-            }
-            match websocket.read() {
-                Ok(Message::Text(text)) => {
-                    let response = self.handle_client_text(client_id, text.as_str());
-                    if send_json(&mut websocket, &response).is_err() {
-                        break;
-                    }
-                }
-                Ok(Message::Close(_)) => {
-                    let _ = websocket.flush();
-                    break;
-                }
-                Ok(_) => {}
-                Err(error) if is_would_block(&error) => {}
-                Err(error) if is_closed(&error) => break,
-                Err(_) => break,
-            }
-            match websocket.flush() {
-                Ok(()) => {}
-                Err(error) if is_would_block(&error) => {}
-                Err(_) => break,
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        self.inner
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clients
-            .remove(&client_id);
-    }
-
-    fn route_http(&self, method: &str, target: &str) -> (u16, Value) {
-        let path = target.split('?').next().unwrap_or(target);
-        if path == "/health" {
-            if method != "GET" {
-                return (405, json!({"ok": false, "reason": "method-not-allowed"}));
-            }
-            return (
-                200,
-                json!({"ok": true, "service": "slick-gh-helper-server", "version": 1}),
-            );
-        }
-        (404, json!({"ok": false, "reason": "not-found"}))
-    }
 
     fn broadcast_statuses(&self, statuses: &[(PrKey, PrStatus)]) {
         if statuses.is_empty() {
@@ -662,73 +519,125 @@ impl ServerState {
     }
 }
 
-fn websocket_key(request: &HttpRequest) -> Result<String, String> {
-    if request.method != "GET" {
-        return Err("WebSocket upgrade requires GET.".into());
-    }
-    let upgrade = request.header("upgrade").unwrap_or("");
-    if !upgrade.eq_ignore_ascii_case("websocket") {
-        return Err("Missing WebSocket Upgrade header.".into());
-    }
-    let connection = request.header("connection").unwrap_or("");
-    if !connection
-        .split(',')
-        .any(|part| part.trim().eq_ignore_ascii_case("upgrade"))
-    {
-        return Err("Missing Connection: Upgrade header.".into());
-    }
-    if request.header("sec-websocket-version") != Some("13") {
-        return Err("Unsupported WebSocket version.".into());
-    }
-    request
-        .header("sec-websocket-key")
-        .map(|key| key.trim().to_string())
-        .filter(|key| !key.is_empty())
-        .ok_or_else(|| "Missing Sec-WebSocket-Key header.".into())
+async fn send_ws_json(
+    socket: &mut WebSocket,
+    payload: &Value,
+) -> Result<(), axum::Error> {
+    socket
+        .send(Message::Text(payload.to_string().into()))
+        .await
 }
 
-fn handle_connection(state: Arc<ServerState>, mut stream: TcpStream) {
-    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-    let request = match read_http_request(&mut stream) {
-        Ok(request) => request,
-        Err(error) => {
-            send_response(
-                &mut stream,
-                error.status,
-                &json!({"ok": false, "reason": "bad-request", "message": error.message}),
-            );
+async fn reject_websocket(socket: &mut WebSocket, message: &str) {
+    let payload = ws_error("unauthorized", message);
+    let _ = send_ws_json(socket, &payload).await;
+    let _ = socket.send(Message::Close(None)).await;
+}
+
+async fn read_auth_token(socket: &mut WebSocket) -> Result<String, String> {
+    loop {
+        match socket.recv().await {
+            Some(Ok(Message::Text(text))) => return parse_auth_token(text.as_str()),
+            Some(Ok(Message::Close(_))) | None => return Err(String::new()),
+            Some(Ok(_)) => continue,
+            Some(Err(_)) => return Err(String::new()),
+        }
+    }
+}
+
+async fn handle_socket(state: Arc<ServerState>, mut socket: WebSocket) {
+    let token = match tokio::time::timeout(IO_TIMEOUT, read_auth_token(&mut socket)).await {
+        Ok(Ok(token)) => token,
+        Ok(Err(message)) if message.is_empty() => return,
+        Ok(Err(message)) => {
+            reject_websocket(&mut socket, &message).await;
             return;
         }
+        Err(_) => return,
     };
-    let path = request.target.split('?').next().unwrap_or(&request.target);
-    if path == "/ws" {
-        let key = match websocket_key(&request) {
-            Ok(key) => key,
-            Err(message) => {
-                send_response(
-                    &mut stream,
-                    400,
-                    &json!({"ok": false, "reason": "bad-request", "message": message}),
-                );
-                return;
-            }
-        };
-        if let Err(error) = write_handshake(&mut stream, &key) {
-            eprintln!("[gh-helper-server] {error}");
-            return;
-        }
-        let websocket = create_websocket(stream);
-        state.handle_websocket(websocket);
+    if !state.authorized_token(&token) {
+        reject_websocket(&mut socket, "Invalid or missing server token.").await;
         return;
     }
-    let (status, payload) = state.route_http(&request.method, &request.target);
-    send_response(&mut stream, status, &payload);
+
+    let (outbound, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let client_id = state.next_client_id.fetch_add(1, Ordering::Relaxed);
+    {
+        let mut inner = state
+            .inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        inner.clients.insert(
+            client_id,
+            ClientSubscriptions {
+                outbound,
+                prs: HashSet::new(),
+            },
+        );
+    }
+
+    if send_ws_json(&mut socket, &json!({"type": "auth", "ok": true}))
+        .await
+        .is_err()
+    {
+        state
+            .inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clients
+            .remove(&client_id);
+        return;
+    }
+
+    loop {
+        tokio::select! {
+            payload = receiver.recv() => match payload {
+                Some(payload) => {
+                    if send_ws_json(&mut socket, &payload).await.is_err() {
+                        break;
+                    }
+                }
+                None => break,
+            },
+            incoming = socket.recv() => match incoming {
+                Some(Ok(Message::Text(text))) => {
+                    let response = state.handle_client_text(client_id, text.as_str());
+                    if send_ws_json(&mut socket, &response).await.is_err() {
+                        break;
+                    }
+                }
+                Some(Ok(Message::Close(_))) | None => break,
+                Some(Ok(_)) => {}
+                Some(Err(_)) => break,
+            },
+        }
+    }
+    state
+        .inner
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clients
+        .remove(&client_id);
 }
 
-fn serve_listener(
+async fn health() -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "service": "slick-gh-helper-server",
+        "version": 1
+    }))
+}
+
+async fn ws_handler(
+    upgrade: WebSocketUpgrade,
+    State(state): State<Arc<ServerState>>,
+) -> Response {
+    upgrade.on_upgrade(move |socket| handle_socket(state, socket))
+}
+
+async fn serve_listener(
     state: Arc<ServerState>,
-    listener: TcpListener,
+    listener: tokio::net::TcpListener,
     tick_ms: u64,
 ) -> Result<(), String> {
     let scheduler_state = Arc::clone(&state);
@@ -738,23 +647,13 @@ fn serve_listener(
         scheduler_state.scheduler_tick();
     });
 
-    let active = Arc::new(AtomicUsize::new(0));
-    for stream in listener.incoming() {
-        let Ok(stream) = stream else {
-            continue;
-        };
-        if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-            active.fetch_sub(1, Ordering::SeqCst);
-            continue;
-        }
-        let state = Arc::clone(&state);
-        let active = Arc::clone(&active);
-        thread::spawn(move || {
-            handle_connection(state, stream);
-            active.fetch_sub(1, Ordering::SeqCst);
-        });
-    }
-    Ok(())
+    let app = Router::new()
+        .route("/health", get(health))
+        .route("/ws", get(ws_handler))
+        .with_state(state);
+    axum::serve(listener, app)
+        .await
+        .map_err(|error| format!("Server error: {error}"))
 }
 
 pub fn run_server_with_runner(
@@ -762,14 +661,25 @@ pub fn run_server_with_runner(
     token: String,
     runner: Box<dyn GraphqlRunner>,
 ) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("Could not start runtime: {error}"))?;
     let state = Arc::new(ServerState::open(config.clone(), token, runner)?);
-    let listener = TcpListener::bind(format!("{}:{}", config.bind, config.port))
+    let std_listener = std::net::TcpListener::bind(format!("{}:{}", config.bind, config.port))
         .map_err(|error| format!("Could not bind server: {error}"))?;
+    std_listener
+        .set_nonblocking(true)
+        .map_err(|error| format!("Could not configure listener: {error}"))?;
     println!(
         "[gh-helper-server] listening on http://{}:{} (WebSocket /ws)",
         config.bind, config.port
     );
-    serve_listener(state, listener, config.tick_ms)
+    runtime.block_on(async move {
+        let listener = tokio::net::TcpListener::from_std(std_listener)
+            .map_err(|error| format!("Could not configure listener: {error}"))?;
+        serve_listener(state, listener, config.tick_ms).await
+    })
 }
 
 pub fn run_server(config: ServerConfig, token: String) -> Result<(), String> {
@@ -787,6 +697,7 @@ pub fn main_from_env() -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::io::{Read, Write};
     use std::sync::Mutex;
 
     struct FakeRunner {
@@ -886,6 +797,9 @@ mod tests {
         }
     }
 
+    type TestWebSocket =
+        tungstenite::protocol::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>;
+
     fn start_test_server(
         dir: &Path,
         runner: Box<dyn GraphqlRunner>,
@@ -893,46 +807,57 @@ mod tests {
         let state = Arc::new(
             ServerState::open(test_config(dir), "secret-token".into(), runner).unwrap(),
         );
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
         thread::spawn(move || {
-            let _ = serve_listener(state, listener, 5);
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                let _ = serve_listener(state, listener, 5).await;
+            });
         });
         format!("ws://{addr}/ws")
     }
 
-    fn ws_connect(url: &str) -> WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>> {
+    fn http_request(addr: &str, request: &str) -> String {
+        let mut stream = std::net::TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    }
+
+    fn ws_connect(url: &str) -> TestWebSocket {
         let (websocket, _) = tungstenite::connect(url).unwrap();
         websocket
     }
 
-    fn ws_send_json(
-        websocket: &mut WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>,
-        payload: &Value,
-    ) {
+    fn ws_send_json(websocket: &mut TestWebSocket, payload: &Value) {
         websocket
-            .send(Message::text(payload.to_string()))
+            .send(tungstenite::Message::text(payload.to_string()))
             .unwrap();
     }
 
-    fn ws_read_json(
-        websocket: &mut WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>,
-    ) -> Value {
+    fn ws_read_json(websocket: &mut TestWebSocket) -> Value {
         loop {
             match websocket.read().unwrap() {
-                Message::Text(text) => {
+                tungstenite::Message::Text(text) => {
                     return serde_json::from_str(text.as_str()).unwrap();
                 }
-                Message::Close(_) => panic!("WebSocket closed before message"),
+                tungstenite::Message::Close(_) => panic!("WebSocket closed before message"),
                 _ => {}
             }
         }
     }
 
-    fn ws_read_statuses_until(
-        websocket: &mut WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>,
-        keys: &[&str],
-    ) -> Value {
+    fn ws_read_statuses_until(websocket: &mut TestWebSocket, keys: &[&str]) -> Value {
         loop {
             let message = ws_read_json(websocket);
             if message.get("type").and_then(Value::as_str) != Some("statuses") {
@@ -966,9 +891,22 @@ mod tests {
             requests: Arc::new(Mutex::new(Vec::new())),
             open_counter: Mutex::new(0),
         });
-        let state = ServerState::open(test_config(&dir), "secret-token".into(), runner).unwrap();
-        assert_eq!(state.route_http("GET", "/health").0, 200);
-        assert_eq!(state.route_http("GET", "/status").0, 404);
+        let url = start_test_server(&dir, runner);
+        let addr = url
+            .trim_start_matches("ws://")
+            .trim_end_matches("/ws")
+            .to_string();
+        let health = http_request(
+            &addr,
+            "GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert!(health.contains("200 OK"), "unexpected response: {health}");
+        assert!(health.contains("\"service\":\"slick-gh-helper-server\""));
+        let status = http_request(
+            &addr,
+            "POST /status HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        assert!(status.contains("404"), "unexpected response: {status}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
