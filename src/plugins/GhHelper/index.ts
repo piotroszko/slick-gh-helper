@@ -621,9 +621,9 @@ const STYLE = `
   min-width: 180px;
   max-width: 100%;
   padding: 6px 8px;
-  border: 1px solid rgba(128, 128, 128, 0.45);
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
   border-radius: 8px;
-  background: rgba(128, 128, 128, 0.1);
+  background: color-mix(in srgb, currentColor 8%, transparent);
   color: inherit;
   font: inherit;
 }

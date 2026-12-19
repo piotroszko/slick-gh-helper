@@ -893,7 +893,7 @@ var settings = {
   badgeDesign: {
     type: "select",
     label: "Badge design",
-    description: "Visual style for PR badges in both display modes. Preview each design in mockups/badge-designs/index.html.",
+    description: "Visual style for PR badges in both display modes. Pick a design here or preview and switch it in the Customize section below.",
     default: "classic",
     options: [
       { value: "classic", label: "Classic pill \u2014 repo + status + branch line" },
@@ -1122,6 +1122,29 @@ var HIGH_APPROVAL_REFRESH_MS = 30 * 60 * 1e3;
 var MERGED_TTL_MS = 30 * 24 * 60 * 60 * 1e3;
 var MESSAGE_HISTORY_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1e3;
 var STATUS_CACHE_MAX_ENTRIES = 1e3;
+var PREVIEW_PR = {
+  url: "https://github.com/acme/app/pull/12",
+  host: "github.com",
+  owner: "acme",
+  repo: "app",
+  number: 12,
+  key: "preview",
+  repoKey: "github.com/acme/app"
+};
+var PREVIEW_STATUSES = [
+  {
+    label: "0 approvals",
+    status: { state: "open", merged: false, approvals: 0, branch: "main", sourceBranch: "feature/checkout" }
+  },
+  {
+    label: "Ready",
+    status: { state: "open", merged: false, approvals: 2, branch: "main", sourceBranch: "development" }
+  },
+  {
+    label: "Merged",
+    status: { state: "merged", merged: true, approvals: 2, branch: "main", sourceBranch: "staging" }
+  }
+];
 var STYLE = `
 .slick-gh-helper-badges {
   display: inline-flex;
@@ -1652,6 +1675,72 @@ var STYLE = `
   font-weight: 500;
   line-height: 1.1;
 }
+.slick-gh-helper-customize {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 16px;
+  color: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.slick-gh-helper-customize-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.slick-gh-helper-customize-label {
+  flex: none;
+  font-weight: 600;
+}
+.slick-gh-helper-customize-select {
+  flex: 1 1 240px;
+  min-width: 180px;
+  max-width: 100%;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  color: inherit;
+  font: inherit;
+}
+.slick-gh-helper-customize-hint {
+  margin: 0;
+  font-size: 12px;
+  opacity: 0.7;
+}
+.slick-gh-helper-customize-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid rgba(128, 128, 128, 0.25);
+  border-radius: 10px;
+  background: rgba(128, 128, 128, 0.06);
+}
+.slick-gh-helper-customize-preview-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.65;
+}
+.slick-gh-helper-customize-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+}
+.slick-gh-helper-customize-caption {
+  flex: 0 0 106px;
+  font-size: 12px;
+  opacity: 0.75;
+}
+.slick-gh-helper-customize-row .slick-gh-helper-badge {
+  cursor: default;
+}
 `;
 var LookupCancelled = class extends Error {
 };
@@ -1694,6 +1783,7 @@ var GhHelper = class extends import_slick.SlickPlugin {
   branchThresholds = parseBranchThresholds(settings.branchThresholds.default);
   showBranches = false;
   badgeDesign = "classic";
+  settingsPanelCleanup = null;
   pending = /* @__PURE__ */ new Set();
   serverClient = null;
   nextServerWatchId = 1;
@@ -1724,6 +1814,72 @@ var GhHelper = class extends import_slick.SlickPlugin {
       return () => clearInterval(timer);
     }, [key, cachedOnly]);
   }
+  BadgeDesignCustomize = (props) => {
+    const [design, setDesign] = React.useState(props.initialDesign);
+    const selectId = "slick-gh-helper-design-select";
+    return React.createElement(
+      "div",
+      { className: "slick-gh-helper-customize" },
+      React.createElement(
+        "div",
+        { className: "slick-gh-helper-customize-head" },
+        React.createElement(
+          "label",
+          { className: "slick-gh-helper-customize-label", htmlFor: selectId },
+          "Badge design"
+        ),
+        React.createElement(
+          "select",
+          {
+            id: selectId,
+            className: "slick-gh-helper-customize-select",
+            value: design,
+            onChange: (event) => {
+              const next = parseBadgeDesign(event.target.value);
+              setDesign(next);
+              props.onSelect(next);
+            }
+          },
+          props.options.map(
+            (option) => React.createElement("option", { key: option.value, value: option.value }, option.label)
+          )
+        )
+      ),
+      React.createElement(
+        "p",
+        { className: "slick-gh-helper-customize-hint" },
+        "The preview updates immediately. The Badge design setting above is updated too and the plugin restarts to apply it."
+      ),
+      React.createElement(
+        "div",
+        { className: "slick-gh-helper-customize-preview" },
+        React.createElement(
+          "span",
+          { className: "slick-gh-helper-customize-preview-title" },
+          "Preview \xB7 badge below message"
+        ),
+        PREVIEW_STATUSES.map(
+          ({ label, status }) => React.createElement(
+            "div",
+            { key: label, className: "slick-gh-helper-customize-row" },
+            React.createElement("span", { className: "slick-gh-helper-customize-caption" }, label),
+            React.createElement(
+              "span",
+              {
+                className: badgeClass("slick-gh-helper-badge", status, props.thresholds, design),
+                "aria-hidden": "true"
+              },
+              badgeContent(PREVIEW_PR, status, {
+                design,
+                showBranches: true,
+                thresholds: props.thresholds
+              })
+            )
+          )
+        )
+      )
+    );
+  };
   Badges = (props) => {
     const statuses = this.statuses.use();
     this.usePrLookups(props.prs, props.cachedOnly);
@@ -1803,6 +1959,23 @@ var GhHelper = class extends import_slick.SlickPlugin {
     this.showBranches = this.config.showBranches === true;
     this.badgeDesign = parseBadgeDesign(this.config.badgeDesign);
     this.api.setStyle(STYLE, "badges");
+    this.settingsPanelCleanup?.();
+    this.settingsPanelCleanup = this.api.settings.panel(
+      () => React.createElement(this.BadgeDesignCustomize, {
+        initialDesign: this.badgeDesign,
+        thresholds: this.branchThresholds,
+        options: settings.badgeDesign.options,
+        onSelect: (design) => {
+          this.badgeDesign = design;
+          void this.api.settings.set("badgeDesign", design).then(
+            (saved) => {
+              if (!saved) this.log("Could not save badge design");
+            },
+            (error) => this.log("Could not save badge design", error)
+          );
+        }
+      })
+    );
     this.patchRows("MessageText");
     this.patchRows("Blocks");
     if (this.config.displayMode === "replaceLink") {
@@ -1811,6 +1984,8 @@ var GhHelper = class extends import_slick.SlickPlugin {
     }
   }
   stop() {
+    this.settingsPanelCleanup?.();
+    this.settingsPanelCleanup = null;
     this.pending.clear();
     this.serverClient?.stop();
     this.serverClient = null;
