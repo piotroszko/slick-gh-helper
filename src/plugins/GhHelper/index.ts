@@ -23,6 +23,12 @@ type LinkProps = {
   children?: unknown;
   [key: string]: unknown;
 };
+type RichTextSlugProps = {
+  label?: unknown;
+  url?: string;
+  children?: unknown;
+  [key: string]: unknown;
+};
 
 type RepoAccess = { account: string | null; checkedAt: number };
 
@@ -117,6 +123,21 @@ const STYLE = `
 .slick-gh-helper-link-badge::after {
   content: none !important;
   display: none !important;
+}
+.p-rich_text_slug:has(.slick-gh-helper-link-badge) {
+  background: transparent !important;
+  color: inherit !important;
+  padding: 0 !important;
+  border-radius: 0 !important;
+}
+.p-rich_text_slug:has(.slick-gh-helper-link-badge) > svg,
+.p-rich_text_slug:has(.slick-gh-helper-link-badge) > img,
+.p-rich_text_slug:has(.slick-gh-helper-link-badge) .c-base_entity__avatar {
+  display: none !important;
+}
+.p-rich_text_slug:has(.slick-gh-helper-link-badge) .c-base_entity__text-contents {
+  display: inline !important;
+  width: auto !important;
 }
 `;
 
@@ -259,6 +280,18 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
     });
   };
 
+  private readonly PrSlug = (props: {
+    Original: (slugProps: RichTextSlugProps) => unknown;
+    slugProps: RichTextSlugProps;
+    pr: PrRef;
+  }) => {
+    const statuses = this.statuses.use();
+    if (!statuses[props.pr.key] || props.slugProps.label === undefined) {
+      return React.createElement(props.Original, props.slugProps);
+    }
+    return props.slugProps.label;
+  };
+
   private readonly RenderedMessage = (props: {
     Original: (rowProps: RowProps) => unknown;
     rowProps: RowProps;
@@ -289,6 +322,7 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
     this.patchRows('Blocks');
     if (this.config.displayMode === 'replaceLink') {
       this.patchLinkRenderer('DraggableMrkdwnLink');
+      this.patchSlugRenderer('RichTextSlug');
     }
   }
 
@@ -341,6 +375,24 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
       return React.createElement(this.PrLink, {
         Original,
         linkProps: props,
+        pr,
+      });
+    });
+  }
+
+  private patchSlugRenderer(name: 'RichTextSlug') {
+    this.api.patchComponent<RichTextSlugProps>(name, (Original) => (props) => {
+      const rawUrl =
+        typeof props.url === 'string'
+          ? props.url
+          : typeof props.href === 'string'
+            ? props.href
+            : '';
+      const pr = rawUrl ? parsePrUrl(rawUrl, this.hosts) : null;
+      if (!pr) return React.createElement(Original, props);
+      return React.createElement(this.PrSlug, {
+        Original,
+        slugProps: props,
         pr,
       });
     });

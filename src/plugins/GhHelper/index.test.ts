@@ -1292,6 +1292,69 @@ test('replaceLink visual mode replaces rendered Slack links with colored status 
   clearFakeIntervals();
 });
 
+test('replaceLink visual mode unwraps Slack truncated link slugs for PR links with status', async () => {
+  clearFakeIntervals();
+  const harness = createHarness(
+    githubFetch((path) =>
+      jsonResponse(
+        path.includes('/reviews')
+          ? [
+              { user: { login: 'alice' }, state: 'APPROVED' },
+              { user: { login: 'bob' }, state: 'APPROVED' },
+            ]
+          : { state: 'open', merged: false },
+      ),
+    ),
+    new Map(),
+    { displayMode: 'replaceLink' },
+  );
+  harness.plugin.start();
+  const slugPatch = harness.patches.get('RichTextSlug');
+  assert.ok(slugPatch, 'RichTextSlug was not patched');
+
+  type SlugProps = {
+    url?: string;
+    label?: unknown;
+    iconName?: string;
+    noLinking?: boolean;
+  };
+  const OriginalSlug = (props: SlugProps): ReactNode => ({
+    type: 'OriginalSlug',
+    props: props as Record<string, unknown>,
+    children: [],
+  });
+  const renderSlug = (
+    slugPatch as unknown as (
+      Original: (props: SlugProps) => ReactNode,
+    ) => (props: SlugProps) => unknown
+  )(OriginalSlug);
+  const label: ReactNode = { type: 'InnerLink', props: {}, children: [] };
+  const slugProps: SlugProps = {
+    url: 'https://github.com/acme/app/pull/12',
+    label,
+    iconName: 'link',
+    noLinking: true,
+  };
+
+  const before = renderSlug(slugProps) as ReactNode;
+  const beforeResolved = before.type === OriginalSlug ? before : evaluateNode(before);
+  assert.equal(beforeResolved.type, OriginalSlug);
+
+  const attempt = harness.render('MessageText', {
+    msg: { text: 'https://github.com/acme/app/pull/12' },
+  });
+  attempt.runEffects();
+  await settle();
+
+  const after = renderSlug(slugProps) as ReactNode;
+  const afterResolved = after.type === OriginalSlug ? after : evaluateNode(after);
+  assert.equal(afterResolved, label);
+
+  const nonPr = renderSlug({ ...slugProps, url: 'https://github.com/acme/app/issues/4' }) as ReactNode;
+  assert.equal(nonPr.type, OriginalSlug);
+  clearFakeIntervals();
+});
+
 test('ignores messages without configured PR links and does not fetch', async () => {
   const harness = createHarness(() => jsonResponse({ state: 'open', merged: false }));
   harness.plugin.start();

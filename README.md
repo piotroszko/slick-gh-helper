@@ -95,7 +95,7 @@ That builds a universal macOS binary with the version embedded, uploads it as a 
 - Scans message `text`, `blocks`, and `attachments` for PR URLs on configured hosts (`github.com` by default).
 - **Visual mode** selects how status is shown (default: badge below message):
   - `Badge below message`: appends a compact pill after the message with `app - 2 approvals`, `app - 1 approval`, `app - 0 approvals`, or `app - merged` (no owner/org or PR number).
-  - `Replace PR link with badge`: restyles the rendered PR hyperlink itself into a styled status pill while keeping Slack’s own link click/navigation handling. Slack’s normal link text/icon/color/background is removed; works for mrkdwn message text and Block Kit rich-text link elements.
+  - `Replace PR link with badge`: restyles the rendered PR hyperlink itself into a styled status pill while keeping Slack’s own link click/navigation handling. Slack’s normal link text/icon/color/background is removed, including Slack’s truncated-link chip/background and link icon; works for mrkdwn message text and Block Kit rich-text link elements.
 - Badge colors: `0 approvals` grayish, `merged` purple, green once approvals reach the target branch threshold, otherwise neutral. By default branches `qa` and `staging` turn green at 1 approval; all other branches need 2. Hover tooltip also uses repo name only. Inline replacement pills use the same status colors and add a small status-colored dot.
 - Target-branch thresholds are configurable, e.g. `qa, staging, release=3` (bare branch names mean 1 approval; unlisted branches need 2).
 - REST mode uses:

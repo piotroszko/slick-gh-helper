@@ -708,6 +708,21 @@ var STYLE = `
   content: none !important;
   display: none !important;
 }
+.p-rich_text_slug:has(.slick-gh-helper-link-badge) {
+  background: transparent !important;
+  color: inherit !important;
+  padding: 0 !important;
+  border-radius: 0 !important;
+}
+.p-rich_text_slug:has(.slick-gh-helper-link-badge) > svg,
+.p-rich_text_slug:has(.slick-gh-helper-link-badge) > img,
+.p-rich_text_slug:has(.slick-gh-helper-link-badge) .c-base_entity__avatar {
+  display: none !important;
+}
+.p-rich_text_slug:has(.slick-gh-helper-link-badge) .c-base_entity__text-contents {
+  display: inline !important;
+  width: auto !important;
+}
 `;
 function badgeClass(base, status, thresholds) {
   const modifier = status.merged ? "--merged" : status.approvals === 0 ? "--zero" : status.approvals >= requiredApprovals(status.branch, thresholds) ? "--green" : "";
@@ -815,6 +830,13 @@ var GhHelper = class extends import_slick.SlickPlugin {
       title: `${props.pr.repo} \u2014 ${status.state}, ${status.approvals} approval${status.approvals === 1 ? "" : "s"}`
     });
   };
+  PrSlug = (props) => {
+    const statuses = this.statuses.use();
+    if (!statuses[props.pr.key] || props.slugProps.label === void 0) {
+      return React.createElement(props.Original, props.slugProps);
+    }
+    return props.slugProps.label;
+  };
   RenderedMessage = (props) => {
     const statuses = this.statuses.use();
     this.usePrLookups(props.prs, props.cachedOnly);
@@ -832,6 +854,7 @@ var GhHelper = class extends import_slick.SlickPlugin {
     this.patchRows("Blocks");
     if (this.config.displayMode === "replaceLink") {
       this.patchLinkRenderer("DraggableMrkdwnLink");
+      this.patchSlugRenderer("RichTextSlug");
     }
   }
   stop() {
@@ -875,6 +898,18 @@ var GhHelper = class extends import_slick.SlickPlugin {
       return React.createElement(this.PrLink, {
         Original,
         linkProps: props,
+        pr
+      });
+    });
+  }
+  patchSlugRenderer(name) {
+    this.api.patchComponent(name, (Original) => (props) => {
+      const rawUrl = typeof props.url === "string" ? props.url : typeof props.href === "string" ? props.href : "";
+      const pr = rawUrl ? parsePrUrl(rawUrl, this.hosts) : null;
+      if (!pr) return React.createElement(Original, props);
+      return React.createElement(this.PrSlug, {
+        Original,
+        slugProps: props,
         pr
       });
     });
