@@ -35,6 +35,20 @@ export const settings = {
       'Add the target <- source branch in smaller text beneath the status inside each badge.',
     default: false,
   },
+  badgeDesign: {
+    type: 'select',
+    label: 'Badge design',
+    description:
+      'Visual style for PR badges in both display modes. Preview each design in mockups/badge-designs/index.html.',
+    default: 'classic',
+    options: [
+      { value: 'classic', label: 'Classic pill — repo + status + branch line' },
+      { value: 'approvalMeter', label: 'Approval Meter Pill — glyph + approval meter' },
+      { value: 'ledgerChip', label: 'Monospace Ledger Chip — #12 · OPEN/READY · 2/2' },
+      { value: 'miniCard', label: 'Mini PR Card — verdict + pips + branch chips' },
+      { value: 'splitTag', label: 'Split Status Tag — solid verdict + progress count' },
+    ],
+  },
   token: {
     type: 'text',
     label: 'GitHub token (optional)',

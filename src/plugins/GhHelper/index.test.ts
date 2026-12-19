@@ -88,14 +88,19 @@ const bundle = await build({
   ],
 });
 
-type PluginConstructor = new (
+type PluginClass = (new (
   api: unknown,
   config: Record<string, unknown>,
-) => { start(): void | Promise<void>; stop(): void | Promise<void> };
+) => { start(): void | Promise<void>; stop(): void | Promise<void> }) & {
+  readonly settings: Record<
+    string,
+    { type?: string; default?: unknown; options?: { value: string; label?: string }[] }
+  >;
+};
 
 // The plugin is bundled as a data URL like Slick's user plugin loader does, so it cannot be imported statically.
 const moduleUrl = `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0]!.text).toString('base64')}`;
-const { default: GhHelper } = (await import(moduleUrl)) as { default: PluginConstructor };
+const { default: GhHelper } = (await import(moduleUrl)) as { default: PluginClass };
 
 type FetchCall = { url: string; init?: RequestInit };
 
@@ -333,8 +338,27 @@ function findBadges(tree: unknown): ReactNode[] {
 
 function textContent(node: unknown): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(textContent).join('');
   if (!isReactNode(node)) return '';
   return node.children.map(textContent).join('');
+}
+
+function findByClass(node: unknown, className: string): ReactNode[] {
+  const found: ReactNode[] = [];
+  const visit = (current: unknown) => {
+    if (Array.isArray(current)) {
+      for (const item of current) visit(item);
+      return;
+    }
+    if (!isReactNode(current)) return;
+    const classNames = typeof current.props.className === 'string'
+      ? current.props.className.split(/\s+/)
+      : [];
+    if (classNames.includes(className)) found.push(current);
+    for (const child of current.children) visit(child);
+  };
+  visit(node);
+  return found;
 }
 
 function storedField(record: unknown, key: string): unknown {
@@ -1672,6 +1696,204 @@ test('colors target and source branch names by environment', async () => {
     );
   }
   clearFakeIntervals();
+});
+
+test('renders each configurable badge design with its distinct structure', async () => {
+  clearFakeIntervals();
+  const specs = [
+    {
+      number: 1,
+      pull: { state: 'open', merged: false, base: { ref: 'main' }, head: { ref: 'feature/a' } },
+      reviewers: [] as string[],
+    },
+    {
+      number: 2,
+      pull: { state: 'open', merged: false, base: { ref: 'main' }, head: { ref: 'feature/b' } },
+      reviewers: ['alice'],
+    },
+    {
+      number: 3,
+      pull: { state: 'open', merged: false, base: { ref: 'main' }, head: { ref: 'development' } },
+      reviewers: ['alice', 'bob'],
+    },
+    {
+      number: 4,
+      pull: { state: 'open', merged: false, base: { ref: 'qa' }, head: { ref: 'feature/c' } },
+      reviewers: ['alice'],
+    },
+    {
+      number: 5,
+      pull: {
+        state: 'closed',
+        merged: true,
+        merged_at: '2026-01-01T00:00:00Z',
+        base: { ref: 'main' },
+        head: { ref: 'staging' },
+      },
+      reviewers: [] as string[],
+    },
+  ];
+  const fetchImpl: FetchImpl = githubFetch((path) => {
+    const match = /\/pulls\/(\d+)/.exec(path);
+    if (!match) return jsonResponse([]);
+    const spec = specs.find((item) => item.number === Number(match[1]));
+    if (!spec) return jsonResponse({}, 404);
+    if (path.includes('/reviews')) {
+      return jsonResponse(
+        spec.reviewers.map((login, index) => ({
+          user: { login },
+          state: 'APPROVED',
+          reviewId: index,
+        })),
+      );
+    }
+    return jsonResponse(spec.pull);
+  });
+  const msg = { text: specs.map((spec) => `https://github.com/acme/app/pull/${spec.number}`).join(' ') };
+
+  const designs = [
+    ['approvalMeter', 'meter'],
+    ['ledgerChip', 'ledger'],
+    ['miniCard', 'card'],
+    ['splitTag', 'split'],
+  ] as const;
+  for (const [design, suffix] of designs) {
+    const harness = createHarness(fetchImpl, new Map(), { badgeDesign: design, showBranches: true });
+    harness.plugin.start();
+    const attempt = harness.render('MessageText', { msg });
+    attempt.runEffects();
+    await settle();
+    const tree = harness.render('MessageText', { msg });
+    const badges = findBadges(tree.badges);
+    assert.equal(badges.length, 5);
+    for (const [index, badge] of badges.entries()) {
+      assert.ok(
+        String(badge.props.className).includes(`slick-gh-helper-badge--design-${suffix}`),
+        `${design} badge ${index} should include its design class`,
+      );
+      assert.ok(
+        String(badge.props.className).includes(`slick-gh-helper-design-${suffix}`),
+        `${design} badge ${index} should include its shared design class`,
+      );
+    }
+    assert.match(String(badges[0]!.props.className), /--zero/);
+    assert.match(String(badges[1]!.props.className), /^(?!.*--green)/);
+    assert.match(String(badges[2]!.props.className), /--green/);
+    assert.match(String(badges[3]!.props.className), /--green/);
+    assert.match(String(badges[4]!.props.className), /--merged/);
+
+    if (design === 'approvalMeter') {
+      const glyphs = badges.map((badge) => textContent(findByClass(badge, 'slick-gh-helper-meter-glyph')));
+      assert.deepEqual(glyphs, ['○', '○', '✓', '✓', '✓']);
+      const meterSizes = badges.map((badge) => findByClass(badge, 'slick-gh-helper-meter')[0]?.children.length ?? 0);
+      assert.deepEqual(meterSizes, [2, 2, 2, 1, 0]);
+      const firstMeter = findByClass(badges[0]!, 'slick-gh-helper-meter')[0]!;
+      assert.equal((firstMeter.children[0] as ReactNode).props.className, undefined);
+      const secondMeter = findByClass(badges[1]!, 'slick-gh-helper-meter')[0]!;
+      assert.equal((secondMeter.children[0] as ReactNode).props.className, 'on');
+      assert.equal(
+        textContent(findByClass(badges[2]!, 'slick-gh-helper-badge-branches')),
+        'main ← development',
+      );
+    }
+
+    if (design === 'ledgerChip') {
+      const words = badges.map((badge) => textContent(findByClass(badge, 'slick-gh-helper-ledger-state')));
+      assert.deepEqual(words, ['OPEN', 'OPEN', 'READY', 'READY', 'MERGED']);
+      const numbers = badges.map((badge) => textContent(findByClass(badge, 'slick-gh-helper-ledger-num')));
+      assert.deepEqual(numbers, ['#1', '#2', '#3', '#4', '#5']);
+      const counts = badges.map((badge) => textContent(findByClass(badge, 'slick-gh-helper-ledger-count')));
+      assert.deepEqual(counts, ['0/2', '1/2', '2/2', '1/1', '']);
+      assert.equal(
+        textContent(findByClass(badges[4]!, 'slick-gh-helper-badge-branches')),
+        'main ← staging',
+      );
+    }
+
+    if (design === 'miniCard') {
+      const verdicts = badges.map((badge) => textContent(findByClass(badge, 'slick-gh-helper-card-verdict')));
+      assert.deepEqual(verdicts, [
+        'Needs review',
+        'Needs review',
+        'Ready',
+        'Ready',
+        'Merged',
+      ]);
+      const nums = badges.map((badge) => textContent(findByClass(badge, 'slick-gh-helper-card-num')));
+      assert.deepEqual(nums, ['#1', '#2', '#3', '#4', '#5']);
+      const pipCounts = badges.map((badge) => findByClass(badge, 'slick-gh-helper-card-pip').length);
+      assert.deepEqual(pipCounts, [2, 2, 2, 1, 2]);
+      const onCounts = badges.map((badge) => findByClass(badge, 'slick-gh-helper-card-pip--on').length);
+      assert.deepEqual(onCounts, [0, 1, 2, 1, 0]);
+      const chips = badges.map((badge) =>
+        findByClass(badge, 'slick-gh-helper-card-branch').map((chip) => textContent(chip)),
+      );
+      assert.deepEqual(chips, [
+        ['main', 'feature/a'],
+        ['main', 'feature/b'],
+        ['main', 'development'],
+        ['qa', 'feature/c'],
+        ['main', 'staging'],
+      ]);
+    }
+
+    if (design === 'splitTag') {
+      const words = badges.map((badge) => textContent(findByClass(badge, 'slick-gh-helper-split-word')));
+      assert.deepEqual(words, ['Open', 'Open', 'Ready', 'Ready', 'Merged']);
+      const counts = badges.map((badge) => textContent(findByClass(badge, 'slick-gh-helper-split-count')));
+      assert.deepEqual(counts, ['0/2', '1/2', '2/2', '1/1', '']);
+      assert.equal(findByClass(badges[4]!, 'slick-gh-helper-split-count').length, 0);
+      assert.equal(
+        textContent(findByClass(badges[2]!, 'slick-gh-helper-badge-branches')),
+        'main ← development',
+      );
+    }
+  }
+
+  for (const [design, suffix] of designs) {
+    const linkHarness = createHarness(fetchImpl, new Map(), {
+      badgeDesign: design,
+      displayMode: 'replaceLink',
+      showBranches: true,
+    });
+    linkHarness.plugin.start();
+    const linkMsg = { text: 'https://github.com/acme/app/pull/3' };
+    const linkAttempt = linkHarness.render('MessageText', { msg: linkMsg });
+    linkAttempt.runEffects();
+    await settle();
+    const OriginalLink = (props: LinkProps): ReactNode => ({
+      type: 'OriginalLink',
+      props: props as Record<string, unknown>,
+      children: [],
+    });
+    const renderLink = getLinkPatch(linkHarness, 'DraggableMrkdwnLink')(OriginalLink);
+    const linkNode = renderLink({
+      url: 'https://github.com/acme/app/pull/3',
+      href: 'https://github.com/acme/app/pull/3',
+      children: 'old label',
+    });
+    const linkBadge = evaluateNode(linkNode);
+    assert.ok(
+      String(linkBadge.props.className).includes(`slick-gh-helper-link-badge--design-${suffix}`),
+    );
+    assert.ok(
+      String(linkBadge.props.className).includes(`slick-gh-helper-design-${suffix}`),
+    );
+    const renderedText = textContent(linkBadge.props.children);
+    assert.ok(renderedText.includes('acme/app'), `${design} link should render repo`);
+    assert.ok(renderedText.includes('main'), `${design} link should render branch line`);
+  }
+  clearFakeIntervals();
+});
+
+test('exposes all badge design options in plugin settings', () => {
+  const badgeSetting = GhHelper.settings.badgeDesign;
+  assert.equal(badgeSetting?.type, 'select');
+  assert.equal(badgeSetting?.default, 'classic');
+  assert.deepEqual(
+    badgeSetting?.options?.map((option) => option.value),
+    ['classic', 'approvalMeter', 'ledgerChip', 'miniCard', 'splitTag'],
+  );
 });
 
 test('refetches cached statuses missing sourceBranch for recent messages but not old messages', async () => {
