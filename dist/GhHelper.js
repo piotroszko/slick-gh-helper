@@ -413,11 +413,11 @@ var settings = {
   displayMode: {
     type: "select",
     label: "Visual mode",
-    description: "Show a badge below the message or replace PR link text with the status.",
+    description: "Show a badge below the message or replace PR links with styled status badges.",
     default: "badge",
     options: [
       { value: "badge", label: "Badge below message" },
-      { value: "replaceLink", label: "Replace PR link text" }
+      { value: "replaceLink", label: "Replace PR link with badge" }
     ]
   },
   token: {
@@ -629,39 +629,78 @@ var STYLE = `
   padding-bottom: 2px;
   vertical-align: middle;
 }
-.slick-gh-helper-badge {
+.slick-gh-helper-badge,
+.slick-gh-helper-link-badge {
   display: inline-flex;
   align-items: center;
-  padding: 0 5px;
-  border: 1px solid rgba(128, 128, 128, 0.45);
+  gap: 4px;
+  padding: 1px 6px;
+  border: 1px solid var(--slick-gh-border, rgba(128, 128, 128, 0.45));
   border-radius: 4px;
-  background: rgba(128, 128, 128, 0.14);
+  background: var(--slick-gh-bg, rgba(128, 128, 128, 0.14));
   color: inherit;
   font-size: 0.85em;
+  font-weight: 500;
   line-height: 1.45;
   text-decoration: none;
-  opacity: 0.9;
+  opacity: var(--slick-gh-opacity, 0.9);
 }
-.slick-gh-helper-badge:hover {
+.slick-gh-helper-badge:hover,
+.slick-gh-helper-link-badge:hover {
   opacity: 1;
+  text-decoration: none;
 }
-.slick-gh-helper-badge--zero {
-  border-color: rgba(128, 128, 128, 0.4);
-  background: rgba(128, 128, 128, 0.12);
-  opacity: 0.7;
+.slick-gh-helper-badge--zero,
+.slick-gh-helper-link-badge--zero {
+  --slick-gh-border: rgba(128, 128, 128, 0.4);
+  --slick-gh-bg: rgba(128, 128, 128, 0.12);
+  --slick-gh-opacity: 0.7;
+  --slick-gh-accent: #9aa4b2;
 }
-.slick-gh-helper-badge--green {
-  border-color: rgba(46, 160, 67, 0.65);
-  background: rgba(46, 160, 67, 0.2);
+.slick-gh-helper-badge--green,
+.slick-gh-helper-link-badge--green {
+  --slick-gh-border: rgba(46, 160, 67, 0.65);
+  --slick-gh-bg: rgba(46, 160, 67, 0.2);
+  --slick-gh-accent: #46c05b;
 }
-.slick-gh-helper-badge--merged {
-  border-color: rgba(137, 87, 229, 0.7);
-  background: rgba(137, 87, 229, 0.22);
+.slick-gh-helper-badge--merged,
+.slick-gh-helper-link-badge--merged {
+  --slick-gh-border: rgba(137, 87, 229, 0.7);
+  --slick-gh-bg: rgba(137, 87, 229, 0.22);
+  --slick-gh-accent: #a371f7;
+}
+.slick-gh-helper-link-badge {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 4px !important;
+  margin: 0 2px;
+  padding: 1px 8px 1px 6px !important;
+  border: 1px solid var(--slick-gh-border, rgba(128, 128, 128, 0.45)) !important;
+  border-radius: 999px !important;
+  background: var(--slick-gh-bg, rgba(128, 128, 128, 0.14)) !important;
+  color: inherit !important;
+  font-size: 0.85em !important;
+  font-weight: 600 !important;
+  line-height: 1.45 !important;
+  text-decoration: none !important;
+  vertical-align: middle;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.12) !important;
+  opacity: var(--slick-gh-opacity, 0.9) !important;
+  white-space: nowrap;
+}
+.slick-gh-helper-link-badge::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--slick-gh-accent, #9aa4b2);
+  box-shadow: 0 0 5px var(--slick-gh-accent, #9aa4b2);
 }
 `;
-function badgeClass(status, thresholds) {
-  const modifier = status.merged ? "slick-gh-helper-badge--merged" : status.approvals === 0 ? "slick-gh-helper-badge--zero" : status.approvals >= requiredApprovals(status.branch, thresholds) ? "slick-gh-helper-badge--green" : "";
-  return modifier ? `slick-gh-helper-badge ${modifier}` : "slick-gh-helper-badge";
+function badgeClass(base, status, thresholds) {
+  const modifier = status.merged ? "--merged" : status.approvals === 0 ? "--zero" : status.approvals >= requiredApprovals(status.branch, thresholds) ? "--green" : "";
+  return modifier ? `${base} ${base}${modifier}` : base;
 }
 var LookupCancelled = class extends Error {
 };
@@ -728,7 +767,7 @@ var GhHelper = class extends import_slick.SlickPlugin {
           "a",
           {
             key: pr.key,
-            className: badgeClass(status, this.branchThresholds),
+            className: badgeClass("slick-gh-helper-badge", status, this.branchThresholds),
             href: pr.url,
             target: "_blank",
             rel: "noopener noreferrer",
@@ -738,6 +777,17 @@ var GhHelper = class extends import_slick.SlickPlugin {
         )
       )
     );
+  };
+  PrLink = (props) => {
+    const statuses = this.statuses.use();
+    const status = statuses[props.pr.key];
+    if (!status) return React.createElement(props.Original, props.linkProps);
+    return React.createElement(props.Original, {
+      ...props.linkProps,
+      className: badgeClass("slick-gh-helper-link-badge", status, this.branchThresholds),
+      children: prLinkLabel(props.pr, status),
+      title: `${props.pr.repo} \u2014 ${status.state}, ${status.approvals} approval${status.approvals === 1 ? "" : "s"}`
+    });
   };
   RenderedMessage = (props) => {
     const statuses = this.statuses.use();
@@ -754,6 +804,9 @@ var GhHelper = class extends import_slick.SlickPlugin {
     this.api.setStyle(STYLE, "badges");
     this.patchRows("MessageText");
     this.patchRows("Blocks");
+    if (this.config.displayMode === "replaceLink") {
+      this.patchLinkRenderer("DraggableMrkdwnLink");
+    }
   }
   stop() {
     this.pending.clear();
@@ -782,6 +835,18 @@ var GhHelper = class extends import_slick.SlickPlugin {
         React.createElement(Original, props),
         React.createElement(this.Badges, { prs })
       );
+    });
+  }
+  patchLinkRenderer(name) {
+    this.api.patchComponent(name, (Original) => (props) => {
+      const rawUrl = typeof props.url === "string" ? props.url : typeof props.href === "string" ? props.href : "";
+      const pr = rawUrl ? parsePrUrl(rawUrl, this.hosts) : null;
+      if (!pr) return React.createElement(Original, props);
+      return React.createElement(this.PrLink, {
+        Original,
+        linkProps: props,
+        pr
+      });
     });
   }
   backendKey() {

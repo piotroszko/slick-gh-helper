@@ -95,8 +95,8 @@ That builds a universal macOS binary with the version embedded, uploads it as a 
 - Scans message `text`, `blocks`, and `attachments` for PR URLs on configured hosts (`github.com` by default).
 - **Visual mode** selects how status is shown (default: badge below message):
   - `Badge below message`: appends a compact pill after the message with `app - 2 approvals`, `app - 1 approval`, `app - 0 approvals`, or `app - merged` (no owner/org or PR number).
-  - `Replace PR link text`: rewrites the PR link’s displayed text in place to `app - 2 approvals`, `app - merged`, etc. while keeping the original PR URL as the link target. Works for mrkdwn text, Block Kit rich-text link elements, and attachment title links.
-- Badge colors: `0 approvals` grayish, `merged` purple, green once approvals reach the target branch threshold, otherwise neutral. By default branches `qa` and `staging` turn green at 1 approval; all other branches need 2. Hover tooltip also uses repo name only. Inline link replacement uses Slack’s normal link styling.
+  - `Replace PR link with badge`: restyles the rendered PR hyperlink itself into a styled status pill while keeping Slack’s own link click/navigation handling. Slack’s normal link text/icon/color/background is removed; works for mrkdwn text, Block Kit rich-text link elements, and attachment title links.
+- Badge colors: `0 approvals` grayish, `merged` purple, green once approvals reach the target branch threshold, otherwise neutral. By default branches `qa` and `staging` turn green at 1 approval; all other branches need 2. Hover tooltip also uses repo name only. Inline replacement pills use the same status colors and add a small status-colored dot.
 - Target-branch thresholds are configurable, e.g. `qa, staging, release=3` (bare branch names mean 1 approval; unlisted branches need 2).
 - REST mode uses:
   - `GET /repos/{owner}/{repo}/pulls/{number}` for state and merged status.
@@ -120,7 +120,7 @@ That builds a universal macOS binary with the version embedded, uploads it as a 
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | Fetch mode | `api` | `api` (GitHub REST) or `bridge` (local gh CLI) |
-| Visual mode | `badge` | `badge` (badge below message) or `replaceLink` (replace PR link text in place) |
+| Visual mode | `badge` | `badge` (badge below message) or `replaceLink` (replace PR link with styled status badge) |
 | GitHub token (optional) | empty | API mode: bearer token for private repos/rate limits |
 | Local bridge URL | `http://127.0.0.1:47821` | Bridge mode: Rust bridge address |
 | PR status cache (minutes) | `5` | REST mode: TTL for non-merged PR statuses (bridge mode uses 2 minutes) |

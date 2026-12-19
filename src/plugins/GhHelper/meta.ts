@@ -20,11 +20,11 @@ export const settings = {
   displayMode: {
     type: 'select',
     label: 'Visual mode',
-    description: 'Show a badge below the message or replace PR link text with the status.',
+    description: 'Show a badge below the message or replace PR links with styled status badges.',
     default: 'badge',
     options: [
       { value: 'badge', label: 'Badge below message' },
-      { value: 'replaceLink', label: 'Replace PR link text' },
+      { value: 'replaceLink', label: 'Replace PR link with badge' },
     ],
   },
   token: {

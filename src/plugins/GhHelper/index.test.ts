@@ -103,6 +103,8 @@ type FetchImpl = (url: string, init?: RequestInit) => Promise<{ status: number; 
 
 type RowProps = { msg?: Record<string, unknown>; message?: Record<string, unknown> };
 type Patch = (Original: (props: RowProps) => ReactNode) => (props: RowProps) => ReactNode;
+type LinkProps = { url?: string; href?: string; children?: unknown };
+type LinkPatch = (Original: (props: LinkProps) => ReactNode) => (props: LinkProps) => ReactNode;
 
 type RenderResult = {
   original: ReactNode | null;
@@ -336,6 +338,18 @@ function readMessageProp(node: ReactNode | null): Record<string, unknown> {
 function readMessageText(node: ReactNode | null): unknown {
   const message = readMessageProp(node);
   return message.text;
+}
+
+function getLinkPatch(harness: Harness, name: string): LinkPatch {
+  const patch = harness.patches.get(name);
+  assert.ok(patch, `${name} was not patched`);
+  return patch as unknown as LinkPatch;
+}
+
+function evaluateNode(node: ReactNode): ReactNode {
+  assert.equal(typeof node.type, 'function');
+  const component = node.type as (props: Record<string, unknown>) => ReactNode;
+  return component(node.props);
 }
 
 async function settle() {
@@ -920,6 +934,101 @@ test('replaceLink visual mode rewrites rich text block links', async () => {
     url: 'https://github.com/acme/app/pull/13',
     text: 'app - merged',
   });
+});
+
+test('replaceLink visual mode replaces rendered Slack links with colored status pills', async () => {
+  clearFakeIntervals();
+  const harness = createHarness(
+    githubFetch((path) => {
+      const match = /\/pulls\/(\d+)/.exec(path);
+      assert.ok(match);
+      const number = Number(match[1]);
+      if (path.includes('/reviews')) {
+        return jsonResponse(
+          number === 13
+            ? []
+            : [
+                { user: { login: 'alice' }, state: 'APPROVED' },
+                { user: { login: 'bob' }, state: 'APPROVED' },
+              ],
+        );
+      }
+      return jsonResponse(
+        number === 13
+          ? { state: 'closed', merged: true, merged_at: '2026-01-01T00:00:00Z' }
+          : { state: 'open', merged: false },
+      );
+    }),
+    new Map(),
+    { displayMode: 'replaceLink' },
+  );
+  harness.plugin.start();
+  assert.ok(harness.patches.has('DraggableMrkdwnLink'));
+  assert.equal(harness.patches.has('BaseMrkdwnLink'), false);
+
+  const OriginalLink = (props: LinkProps): ReactNode => ({
+    type: 'OriginalLink',
+    props: props as Record<string, unknown>,
+    children: [],
+  });
+  const renderLink = getLinkPatch(harness, 'DraggableMrkdwnLink')(OriginalLink);
+  const beforeNode = renderLink({
+    url: 'https://github.com/acme/app/pull/12',
+    href: 'https://github.com/acme/app/pull/12',
+    children: 'https://github.com/acme/app/pull/12',
+  });
+  const before = beforeNode.type === OriginalLink ? beforeNode : evaluateNode(beforeNode);
+  assert.equal(before.type, OriginalLink);
+  assert.equal(before.props.className, undefined);
+
+  const msg = { text: 'https://github.com/acme/app/pull/12 https://github.com/acme/app/pull/13' };
+  const attempt = harness.render('MessageText', { msg });
+  attempt.runEffects();
+  await settle();
+
+  const openNode = renderLink({
+    url: 'https://github.com/acme/app/pull/12',
+    href: 'https://github.com/acme/app/pull/12',
+    children: 'old label',
+  });
+  assert.notEqual(openNode.type, OriginalLink);
+  const openBadge = evaluateNode(openNode);
+  assert.equal(openBadge.type, OriginalLink);
+  assert.equal(
+    openBadge.props.className,
+    'slick-gh-helper-link-badge slick-gh-helper-link-badge--green',
+  );
+  assert.equal(openBadge.props.href, 'https://github.com/acme/app/pull/12');
+  assert.equal(openBadge.props.children, 'app - 2 approvals');
+
+  const mergedNode = renderLink({
+    url: 'https://github.com/acme/app/pull/13',
+    href: 'https://github.com/acme/app/pull/13',
+    children: 'old label',
+  });
+  const mergedBadge = evaluateNode(mergedNode);
+  assert.equal(
+    mergedBadge.props.className,
+    'slick-gh-helper-link-badge slick-gh-helper-link-badge--merged',
+  );
+  assert.equal(mergedBadge.props.children, 'app - merged');
+
+  const unrelatedNode = renderLink({
+    url: 'https://github.com/acme/app/pull/999',
+    href: 'https://github.com/acme/app/pull/999',
+    children: 'unrelated',
+  });
+  const unrelated =
+    unrelatedNode.type === OriginalLink ? unrelatedNode : evaluateNode(unrelatedNode);
+  assert.equal(unrelated.type, OriginalLink);
+  assert.equal(unrelated.props.className, undefined);
+  const nonPr = renderLink({
+    url: 'https://github.com/acme/app/issues/4',
+    href: 'https://github.com/acme/app/issues/4',
+    children: 'issue',
+  });
+  assert.equal(nonPr.type, OriginalLink);
+  clearFakeIntervals();
 });
 
 test('ignores messages without configured PR links and does not fetch', async () => {
