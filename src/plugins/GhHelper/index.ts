@@ -28,7 +28,9 @@ type RepoAccess = { account: string | null; checkedAt: number };
 
 const SKIP_TTL_MS = 10 * 60 * 1000;
 const BRIDGE_STATUS_TTL_MS = 2 * 60 * 1000;
-const MERGED_TTL_MS = 24 * 60 * 60 * 1000;
+const HIGH_APPROVAL_REFRESH_MS = 30 * 60 * 1000;
+const MERGED_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const MESSAGE_HISTORY_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 
 const STYLE = `
 .slick-gh-helper-badges {
@@ -107,6 +109,14 @@ const STYLE = `
   background: var(--slick-gh-accent, #9aa4b2);
   box-shadow: 0 0 5px var(--slick-gh-accent, #9aa4b2);
 }
+.slick-gh-helper-link-badge > svg,
+.slick-gh-helper-link-badge > img {
+  display: none !important;
+}
+.slick-gh-helper-link-badge::after {
+  content: none !important;
+  display: none !important;
+}
 `;
 
 function badgeClass(
@@ -134,6 +144,21 @@ function readRepoAccess(value: unknown): RepoAccess | null {
   return { account: record.account, checkedAt: record.checkedAt };
 }
 
+function messageTimestampMs(message: SlackMessage): number | null {
+  const raw = message.ts;
+  let value: number;
+  if (typeof raw === 'number') value = raw;
+  else if (typeof raw === 'string' && raw.trim()) value = Number(raw.trim());
+  else return null;
+  if (!Number.isFinite(value) || value <= 0) return null;
+  return value > 1e12 ? value : value * 1000;
+}
+
+function isOldMessage(message: SlackMessage): boolean {
+  const timestamp = messageTimestampMs(message);
+  return timestamp !== null && Date.now() - timestamp > MESSAGE_HISTORY_MAX_AGE_MS;
+}
+
 export default class GhHelper extends SlickPlugin<typeof meta.settings> {
   static readonly id = meta.id;
   static readonly pluginName = meta.pluginName;
@@ -148,11 +173,7 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
   private readonly statuses = new this.api.Store<Record<string, PrStatus>>({});
   private readonly prCache = this.api.Cache<PrStatus | null>(
     'pr-status',
-    (status) => {
-      if (!status) return SKIP_TTL_MS;
-      if (status.merged) return MERGED_TTL_MS;
-      return this.refreshIntervalMs();
-    },
+    (status) => this.statusTtlMs(status),
     1000,
   );
 
@@ -166,20 +187,21 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
     }
   };
 
-  private usePrLookups(prs: readonly PrRef[]) {
+  private usePrLookups(prs: readonly PrRef[], cachedOnly = false) {
     const key = prs.map((pr) => pr.key).join('\n');
     React.useEffect(() => {
-      for (const pr of prs) void this.lookup(pr);
+      for (const pr of prs) void this.lookup(pr, false, cachedOnly);
+      if (cachedOnly) return;
       const timer = setInterval(() => {
         for (const pr of prs) void this.lookup(pr, true);
       }, this.refreshIntervalMs());
       return () => clearInterval(timer);
-    }, [key]);
+    }, [key, cachedOnly]);
   }
 
-  private readonly Badges = (props: { prs: readonly PrRef[] }) => {
+  private readonly Badges = (props: { prs: readonly PrRef[]; cachedOnly: boolean }) => {
     const statuses = this.statuses.use();
-    this.usePrLookups(props.prs);
+    this.usePrLookups(props.prs, props.cachedOnly);
 
     const items: { pr: PrRef; status: PrStatus }[] = [];
     for (const pr of props.prs) {
@@ -230,9 +252,10 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
     message: SlackMessage;
     prs: readonly PrRef[];
     propKey: 'msg' | 'message';
+    cachedOnly: boolean;
   }) => {
     const statuses = this.statuses.use();
-    this.usePrLookups(props.prs);
+    this.usePrLookups(props.prs, props.cachedOnly);
     const replaced = replaceMessageLinks(props.message, statuses, this.hosts);
     const rowProps =
       replaced === props.message
@@ -268,6 +291,7 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
       if (!message) return React.createElement(Original, props);
       const prs = collectPrRefs(message, this.hosts);
       if (!prs.length) return React.createElement(Original, props);
+      const cachedOnly = isOldMessage(message);
       if (this.config.displayMode === 'replaceLink') {
         const propKey: 'msg' | 'message' =
           props.msg !== undefined && props.msg !== null ? 'msg' : 'message';
@@ -277,13 +301,14 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
           message,
           prs,
           propKey,
+          cachedOnly,
         });
       }
       return React.createElement(
         React.Fragment,
         null,
         React.createElement(Original, props),
-        React.createElement(this.Badges, { prs }),
+        React.createElement(this.Badges, { prs, cachedOnly }),
       );
     });
   }
@@ -316,7 +341,36 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
     return (Number.isFinite(minutes) && minutes > 0 ? minutes : 5) * 60_000;
   }
 
-  private async lookup(pr: PrRef, forceRecheck = false) {
+  private statusTtlMs(status: PrStatus | null): number {
+    if (!status) return SKIP_TTL_MS;
+    if (status.merged) return MERGED_TTL_MS;
+    if (status.approvals >= 2) return Math.max(HIGH_APPROVAL_REFRESH_MS, this.refreshIntervalMs());
+    return this.refreshIntervalMs();
+  }
+
+  private async readCachedStatus(cacheKey: string): Promise<PrStatus | null> {
+    const memory = this.prCache.peek(cacheKey);
+    if (memory !== undefined) return memory;
+    const stored = await this.api.storage.get<unknown>(`cache:pr-status:${cacheKey}`, null);
+    if (!this.api.isActive()) return null;
+    if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) return null;
+    const entry = stored as Record<string, unknown>;
+    if (typeof entry.expires !== 'number' || entry.expires <= Date.now()) return null;
+    const value = entry.value;
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+    const status = value as Record<string, unknown>;
+    if (
+      (status.state !== 'open' && status.state !== 'closed' && status.state !== 'merged') ||
+      typeof status.merged !== 'boolean' ||
+      typeof status.approvals !== 'number' ||
+      !Number.isFinite(status.approvals)
+    ) {
+      return null;
+    }
+    return value as PrStatus;
+  }
+
+  private async lookup(pr: PrRef, forceRecheck = false, cachedOnly = false) {
     if (!this.api.isActive()) return;
     const current = this.statuses.get()[pr.key];
     if (forceRecheck ? !current || current.merged : current) return;
@@ -324,16 +378,32 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
     this.pending.add(pr.key);
     try {
       const cacheKey = `${pr.key}|${this.backendKey()}`;
-      const status = forceRecheck
-        ? await this.fetchStatus(pr)
-        : await this.prCache.get(cacheKey, () => this.fetchStatus(pr));
+      if (cachedOnly) {
+        const status = await this.readCachedStatus(cacheKey);
+        if (!this.api.isActive() || !status) return;
+        this.statuses.update((state) => ({ ...state, [pr.key]: status }));
+        return;
+      }
+      const status = await this.prCache.get(cacheKey, () => this.fetchStatus(pr));
       if (!this.api.isActive()) return;
       if (status) {
-        this.statuses.update((current) => ({ ...current, [pr.key]: status }));
+        this.statuses.update((state) => {
+          const existing = state[pr.key];
+          if (
+            existing &&
+            existing.state === status.state &&
+            existing.merged === status.merged &&
+            existing.approvals === status.approvals &&
+            existing.branch === status.branch
+          ) {
+            return state;
+          }
+          return { ...state, [pr.key]: status };
+        });
       } else if (forceRecheck) {
-        this.statuses.update((current) => {
-          if (!(pr.key in current)) return current;
-          const next = { ...current };
+        this.statuses.update((state) => {
+          if (!(pr.key in state)) return state;
+          const next = { ...state };
           delete next[pr.key];
           return next;
         });

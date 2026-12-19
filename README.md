@@ -105,10 +105,13 @@ That builds a universal macOS binary with the version embedded, uploads it as a 
 - Bridge mode gets the same status from `gh api` through the local bridge.
 - Approval counts use each reviewer's latest non-comment review state (a later `CHANGES_REQUESTED` or `DISMISSED` removes an earlier approval; duplicate approval by the same reviewer counts once).
 - If a PR is missing or inaccessible (404 / `no-access`), the plugin skips the badge and caches that skip for 10 minutes.
+- Messages older than 2 weeks are not queried: if a status is already cached it is shown, otherwise the message is left untouched (no lookup, no badge or link change).
+- PRs with 2 or more approvals are rechecked at least every 30 minutes instead of the shorter low-approval interval.
 - Caches are persisted through Slick's plugin storage and `Cache`:
-  - non-merged PR statuses in REST mode: **PR status cache (minutes)**, default 5 minutes;
-  - non-merged PR statuses in bridge mode: 2 minutes;
-  - merged PRs: 24 hours;
+  - non-merged PR statuses with fewer than 2 approvals in REST mode: **PR status cache (minutes)**, default 5 minutes;
+  - non-merged PR statuses with fewer than 2 approvals in bridge mode: 2 minutes;
+  - PRs with 2 or more approvals: at least 30 minutes (or the REST cache setting if longer);
+  - merged PRs: 30 days;
   - skipped/404 PRs: 10 minutes;
   - API/bridge/network failures are not cached, so the next lookup retries;
   - anonymous/token REST entries and bridge entries use separate cache keys;
@@ -123,7 +126,7 @@ That builds a universal macOS binary with the version embedded, uploads it as a 
 | Visual mode | `badge` | `badge` (badge below message) or `replaceLink` (replace PR link with styled status badge) |
 | GitHub token (optional) | empty | API mode: bearer token for private repos/rate limits |
 | Local bridge URL | `http://127.0.0.1:47821` | Bridge mode: Rust bridge address |
-| PR status cache (minutes) | `5` | REST mode: TTL for non-merged PR statuses (bridge mode uses 2 minutes) |
+| PR status cache (minutes) | `5` | REST mode: TTL for non-merged PR statuses with fewer than 2 approvals (bridge uses 2 minutes; 2+ approvals refresh at least every 30 minutes) |
 | Green-review branch thresholds | `qa, staging` | Branches that need fewer approvals for green (optional `branch=count`; unlisted branches need 2) |
 | GitHub hosts | `github.com` | Comma-separated hosts recognized in PR URLs |
 

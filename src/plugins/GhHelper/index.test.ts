@@ -158,6 +158,11 @@ class PersistentTestCache<T> {
     this.storage.delete(this.storageKey(key));
   }
 
+  peek(key: string): T | undefined {
+    const hit = this.memory.get(key);
+    return hit && hit.expires > Date.now() ? hit.value : undefined;
+  }
+
   async get(key: string, fetcher: (key: string) => Promise<T>): Promise<T> {
     const now = Date.now();
     const hit = this.memory.get(key);
@@ -396,7 +401,7 @@ test('renders approval and merged badges and reuses the persistent status cache'
   );
   const apiEntry = storage.get('cache:pr-status:github.com/acme/app#12|api:anon');
   const apiTtl = Number(storedField(apiEntry, 'expires')) - Date.now();
-  assert.ok(apiTtl > 280_000 && apiTtl <= 300_000, `expected ~5min API TTL, got ${apiTtl}`);
+  assert.ok(apiTtl > 1_790_000 && apiTtl <= 1_800_000, `expected ~30min 2+ approval TTL, got ${apiTtl}`);
 
   const second = harness.render('Blocks', {
     msg: {
@@ -414,6 +419,12 @@ test('renders approval and merged badges and reuses the persistent status cache'
   assert.match(String(mergedBadge.children[0]), /app - merged/);
   assert.equal(mergedBadge.props.className, 'slick-gh-helper-badge slick-gh-helper-badge--merged');
   assert.equal(harness.fetchCalls.length, 3);
+  const mergedEntry = storage.get('cache:pr-status:github.com/acme/app#13|api:anon');
+  const mergedTtl = Number(storedField(mergedEntry, 'expires')) - Date.now();
+  assert.ok(
+    mergedTtl > 2_590_000_000 && mergedTtl <= 2_592_000_000,
+    `expected ~30d merged TTL, got ${mergedTtl}`,
+  );
 
   // A new plugin instance reuses the persisted cache without hitting GitHub again.
   const restarted = createHarness(
@@ -451,6 +462,9 @@ test('sends the configured token and separates token cache entries', async () =>
     'Bearer ghp_secret',
   );
   assert.ok(storage.has('cache:pr-status:github.com/acme/app#30|api:token'));
+  const tokenEntry = storage.get('cache:pr-status:github.com/acme/app#30|api:token');
+  const tokenTtl = Number(storedField(tokenEntry, 'expires')) - Date.now();
+  assert.ok(tokenTtl > 280_000 && tokenTtl <= 300_000, `expected ~5min low-approval TTL, got ${tokenTtl}`);
 
   const anonHarness = createHarness(pullHandler({ state: 'open', merged: false }, []), storage);
   anonHarness.plugin.start();
@@ -579,61 +593,174 @@ test('bridge mode uses repo-account cache, falls back across accounts, and persi
   assert.ok(bridgeTtl > 110_000 && bridgeTtl <= 120_000, `expected ~2min bridge TTL, got ${bridgeTtl}`);
 });
 
-test('bridge mode refreshes non-merged badges every 2 minutes while merged badges stay cached', async () => {
+test('bridge mode refreshes low-approval badges every 2 minutes and 2+ approval badges every 30 minutes', async () => {
   clearFakeIntervals();
-  const storage = new Map<string, unknown>();
-  let openFetches = 0;
-  const harness = createHarness(
-    (_url, init) => {
-      const body = JSON.parse(String(init?.body ?? '{}')) as { number?: number };
-      if (body.number === 80) {
-        openFetches++;
+  const realNow = Date.now;
+  let now = 1_700_000_000_000;
+  Date.now = () => now;
+  try {
+    const storage = new Map<string, unknown>();
+    let openFetches = 0;
+    const harness = createHarness(
+      (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { number?: number };
+        if (body.number === 80) {
+          openFetches++;
+          return jsonResponse({
+            ok: true,
+            account: 'alice',
+            status: { state: 'open', merged: false, approvals: openFetches === 1 ? 1 : 2 },
+          });
+        }
         return jsonResponse({
           ok: true,
           account: 'alice',
-          status: { state: 'open', merged: false, approvals: openFetches === 1 ? 1 : 2 },
+          status: { state: 'merged', merged: true, approvals: 0 },
         });
-      }
-      return jsonResponse({
-        ok: true,
-        account: 'alice',
-        status: { state: 'merged', merged: true, approvals: 0 },
-      });
-    },
-    storage,
-    { mode: 'bridge' },
+      },
+      storage,
+      { mode: 'bridge' },
+    );
+    harness.plugin.start();
+    const msg = {
+      text: 'https://github.com/acme/app/pull/80 https://github.com/acme/app/pull/81',
+    };
+    const initial = harness.render('MessageText', { msg });
+    initial.runEffects();
+    await settle();
+    const before = harness.render('MessageText', { msg });
+    const beforeBadges = findBadges(before.badges);
+    assert.equal(beforeBadges.length, 2);
+    assert.match(String(beforeBadges[0]!.children[0]), /app - 1 approval$/);
+    assert.match(String(beforeBadges[1]!.children[0]), /app - merged$/);
+    const callsBefore = harness.fetchCalls.length;
+    assert.equal(callsBefore, 2);
+    assert.deepEqual(
+      [...fakeIntervals.values()].map((handler) => handler.delay),
+      [120_000],
+    );
+
+    now += 120_000;
+    tickFakeIntervals();
+    await settle();
+
+    const after = harness.render('MessageText', { msg });
+    const afterBadges = findBadges(after.badges);
+    assert.match(String(afterBadges[0]!.children[0]), /app - 2 approvals$/);
+    assert.match(String(afterBadges[1]!.children[0]), /app - merged$/);
+    assert.equal(harness.fetchCalls.length, callsBefore + 1);
+    const callsAfterSecondFetch = harness.fetchCalls.length;
+    const lastBody = JSON.parse(String(harness.fetchCalls.at(-1)?.init?.body ?? '{}')) as {
+      number?: number;
+    };
+    assert.equal(lastBody.number, 80);
+
+    now += 120_000;
+    tickFakeIntervals();
+    await settle();
+    assert.equal(harness.fetchCalls.length, callsAfterSecondFetch);
+
+    now = 1_700_000_000_000 + 120_000 + 30 * 60_000 + 1;
+    tickFakeIntervals();
+    await settle();
+    assert.equal(harness.fetchCalls.length, callsAfterSecondFetch + 1);
+    const refreshedBody = JSON.parse(String(harness.fetchCalls.at(-1)?.init?.body ?? '{}')) as {
+      number?: number;
+    };
+    assert.equal(refreshedBody.number, 80);
+  } finally {
+    Date.now = realNow;
+    clearFakeIntervals();
+  }
+});
+
+test('skips uncached lookups for messages older than 2 weeks', async () => {
+  clearFakeIntervals();
+  const oldTs = String((Date.now() - 15 * 24 * 60 * 60 * 1000) / 1000);
+  const recentTs = String((Date.now() - 13 * 24 * 60 * 60 * 1000) / 1000);
+  const harness = createHarness(
+    githubFetch((path) =>
+      jsonResponse(
+        path.includes('/reviews')
+          ? []
+          : { state: 'closed', merged: true, merged_at: '2026-01-01T00:00:00Z' },
+      ),
+    ),
   );
   harness.plugin.start();
-  const msg = {
-    text: 'https://github.com/acme/app/pull/80 https://github.com/acme/app/pull/81',
+  const oldMsg = {
+    ts: oldTs,
+    text: 'https://github.com/acme/app/pull/50',
   };
-  const initial = harness.render('MessageText', { msg });
-  initial.runEffects();
+  const oldAttempt = harness.render('MessageText', { msg: oldMsg });
+  oldAttempt.runEffects();
   await settle();
-  const before = harness.render('MessageText', { msg });
-  const beforeBadges = findBadges(before.badges);
-  assert.equal(beforeBadges.length, 2);
-  assert.match(String(beforeBadges[0]!.children[0]), /app - 1 approval$/);
-  assert.match(String(beforeBadges[1]!.children[0]), /app - merged$/);
-  const callsBefore = harness.fetchCalls.length;
-  assert.equal(callsBefore, 2);
-  assert.deepEqual(
-    [...fakeIntervals.values()].map((handler) => handler.delay),
-    [120_000],
+  const oldTree = harness.render('MessageText', { msg: oldMsg });
+  assert.equal(findBadges(oldTree.badges).length, 0);
+  assert.equal(harness.fetchCalls.length, 0);
+
+  const recentMsg = {
+    ts: recentTs,
+    text: 'https://github.com/acme/app/pull/51',
+  };
+  const recentAttempt = harness.render('MessageText', { msg: recentMsg });
+  recentAttempt.runEffects();
+  await settle();
+  const recentTree = harness.render('MessageText', { msg: recentMsg });
+  assert.match(String(findBadges(recentTree.badges)[0]!.children[0]), /app - merged/);
+  assert.equal(harness.fetchCalls.length, 1);
+
+  const replaceHarness = createHarness(
+    () => {
+      throw new Error('old replaceLink messages must not fetch');
+    },
+    new Map(),
+    { displayMode: 'replaceLink' },
   );
-
-  tickFakeIntervals();
+  replaceHarness.plugin.start();
+  const replaceAttempt = replaceHarness.render('MessageText', { msg: oldMsg });
+  replaceAttempt.runEffects();
   await settle();
+  const replaceTree = replaceHarness.render('MessageText', { msg: oldMsg });
+  assert.equal(readMessageText(replaceTree.original), oldMsg.text);
+  assert.equal(replaceHarness.fetchCalls.length, 0);
+  clearFakeIntervals();
+});
 
-  const after = harness.render('MessageText', { msg });
-  const afterBadges = findBadges(after.badges);
-  assert.match(String(afterBadges[0]!.children[0]), /app - 2 approvals$/);
-  assert.match(String(afterBadges[1]!.children[0]), /app - merged$/);
-  assert.equal(harness.fetchCalls.length, callsBefore + 1);
-  const lastBody = JSON.parse(String(harness.fetchCalls.at(-1)?.init?.body ?? '{}')) as {
-    number?: number;
+test('shows cached badges for old messages without refetching', async () => {
+  clearFakeIntervals();
+  const storage = new Map<string, unknown>();
+  const first = createHarness(
+    pullHandler({ state: 'closed', merged: true, merged_at: '2026-01-01T00:00:00Z' }, []),
+    storage,
+  );
+  first.plugin.start();
+  const recentMsg = {
+    ts: String(Date.now() / 1000),
+    text: 'https://github.com/acme/app/pull/52',
   };
-  assert.equal(lastBody.number, 80);
+  const firstAttempt = first.render('MessageText', { msg: recentMsg });
+  firstAttempt.runEffects();
+  await settle();
+  first.render('MessageText', { msg: recentMsg });
+
+  const restarted = createHarness(
+    () => {
+      throw new Error('old cached messages must not refetch');
+    },
+    storage,
+  );
+  restarted.plugin.start();
+  const oldMsg = {
+    ts: String((Date.now() - 15 * 24 * 60 * 60 * 1000) / 1000),
+    text: 'https://github.com/acme/app/pull/52',
+  };
+  const oldAttempt = restarted.render('MessageText', { msg: oldMsg });
+  oldAttempt.runEffects();
+  await settle();
+  const oldTree = restarted.render('MessageText', { msg: oldMsg });
+  assert.match(String(findBadges(oldTree.badges)[0]!.children[0]), /app - merged/);
+  assert.equal(restarted.fetchCalls.length, 0);
   clearFakeIntervals();
 });
 
