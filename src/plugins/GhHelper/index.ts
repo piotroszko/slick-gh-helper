@@ -10,7 +10,6 @@ import {
   parseBranchThresholds,
   parseHosts,
   parsePrUrl,
-  prLinkLabel,
   requiredApprovals,
   type PrRef,
   type PrStatus,
@@ -92,7 +91,10 @@ const STYLE = `
   line-height: 1.15;
 }
 .slick-gh-helper-badge-label {
-  line-height: 1.15;
+  line-height: inherit;
+}
+.slick-gh-helper-badge-repo {
+  font-weight: 800;
 }
 .slick-gh-helper-badge-branches {
   margin-top: 1px;
@@ -195,13 +197,23 @@ function branchDirection(status: PrStatus): string | null {
   return `${status.branch} <- ${status.sourceBranch}`;
 }
 
-function badgeContent(label: string, status: PrStatus, showBranches: boolean): unknown {
+function badgeLabel(pr: PrRef, status: PrStatus): unknown {
+  return React.createElement(
+    'span',
+    { className: 'slick-gh-helper-badge-label' },
+    React.createElement('span', { className: 'slick-gh-helper-badge-repo' }, pr.repo),
+    ` - ${formatPrStatus(status)}`,
+  );
+}
+
+function badgeContent(pr: PrRef, status: PrStatus, showBranches: boolean): unknown {
+  const label = badgeLabel(pr, status);
   const branches = showBranches ? branchDirection(status) : null;
   if (!branches) return label;
   return React.createElement(
     'span',
     { className: 'slick-gh-helper-badge-content' },
-    React.createElement('span', { className: 'slick-gh-helper-badge-label' }, label),
+    label,
     React.createElement('span', { className: 'slick-gh-helper-badge-branches' }, branches),
   );
 }
@@ -318,7 +330,7 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
             rel: 'noopener noreferrer',
             title: `${pr.repo} — ${status.state}, ${status.approvals} approval${status.approvals === 1 ? '' : 's'}`,
           },
-          badgeContent(prLinkLabel(pr, status), status, this.showBranches),
+          badgeContent(pr, status, this.showBranches),
         ),
       ),
     );
@@ -335,7 +347,7 @@ export default class GhHelper extends SlickPlugin<typeof meta.settings> {
     return React.createElement(props.Original, {
       ...props.linkProps,
       className: badgeClass('slick-gh-helper-link-badge', status, this.branchThresholds),
-      children: badgeContent(prLinkLabel(props.pr, status), status, this.showBranches),
+      children: badgeContent(props.pr, status, this.showBranches),
       title: `${props.pr.repo} — ${status.state}, ${status.approvals} approval${status.approvals === 1 ? '' : 's'}`,
     });
   };

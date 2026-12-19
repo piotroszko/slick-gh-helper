@@ -331,6 +331,12 @@ function findBadges(tree: unknown): ReactNode[] {
   return found;
 }
 
+function textContent(node: unknown): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (!isReactNode(node)) return '';
+  return node.children.map(textContent).join('');
+}
+
 function storedField(record: unknown, key: string): unknown {
   assert.ok(typeof record === 'object' && record !== null && key in record);
   return (record as Record<string, unknown>)[key];
@@ -395,7 +401,7 @@ test('renders approval and merged badges and reuses the persistent status cache'
   const badges = findBadges(firstTree.badges);
   assert.equal(badges.length, 1);
   assert.equal(badges[0]!.props.href, 'https://github.com/acme/app/pull/12');
-  assert.match(String(badges[0]!.children[0]), /app - 2 approvals/);
+  assert.match(textContent(badges[0]!.children[0]), /app - 2 approvals/);
   assert.equal(badges[0]!.props.className, 'slick-gh-helper-badge slick-gh-helper-badge--green');
   assert.equal(harness.fetchCalls.length, 2);
   assert.equal(
@@ -419,7 +425,7 @@ test('renders approval and merged badges and reuses the persistent status cache'
     },
   });
   const mergedBadge = findBadges(secondTree.badges)[0]!;
-  assert.match(String(mergedBadge.children[0]), /app - merged/);
+  assert.match(textContent(mergedBadge.children[0]), /app - merged/);
   assert.equal(mergedBadge.props.className, 'slick-gh-helper-badge slick-gh-helper-badge--merged');
   assert.equal(harness.fetchCalls.length, 3);
   const mergedEntry = storage.get('cache:pr-status:github.com/acme/app#13|api:anon');
@@ -445,7 +451,7 @@ test('renders approval and merged badges and reuses the persistent status cache'
   const cachedTree = restarted.render('MessageText', {
     msg: { text: 'https://github.com/acme/app/pull/12' },
   });
-  assert.match(String(findBadges(cachedTree.badges)[0]!.children[0]), /app - 2 approvals/);
+  assert.match(textContent(findBadges(cachedTree.badges)[0]!.children[0]), /app - 2 approvals/);
   assert.equal(restarted.fetchCalls.length, 0);
 });
 
@@ -529,7 +535,7 @@ test('does not cache API errors, so the next lookup recovers', async () => {
   const tree = healthy.render('MessageText', {
     msg: { text: 'https://github.com/acme/app/pull/20' },
   });
-  assert.match(String(findBadges(tree.badges)[0]!.children[0]), /app - 0 approvals/);
+  assert.match(textContent(findBadges(tree.badges)[0]!.children[0]), /app - 0 approvals/);
   assert.equal(
     findBadges(tree.badges)[0]!.props.className,
     'slick-gh-helper-badge slick-gh-helper-badge--zero',
@@ -575,7 +581,7 @@ test('bridge mode uses repo-account cache, falls back across accounts, and persi
   const tree = harness.render('MessageText', {
     msg: { text: 'https://github.com/acme/app/pull/40' },
   });
-  assert.match(String(findBadges(tree.badges)[0]!.children[0]), /app - merged/);
+  assert.match(textContent(findBadges(tree.badges)[0]!.children[0]), /app - merged/);
   assert.equal(requests.length, 1);
   assert.equal(requests[0]!.account, undefined);
   assert.deepEqual(storedField(storage.get('repo-account:github.com/acme/app'), 'account'), 'alice');
@@ -634,8 +640,8 @@ test('bridge mode refreshes low-approval badges every 2 minutes and 2+ approval 
     const before = harness.render('MessageText', { msg });
     const beforeBadges = findBadges(before.badges);
     assert.equal(beforeBadges.length, 2);
-    assert.match(String(beforeBadges[0]!.children[0]), /app - 1 approval$/);
-    assert.match(String(beforeBadges[1]!.children[0]), /app - merged$/);
+    assert.match(textContent(beforeBadges[0]!.children[0]), /app - 1 approval$/);
+    assert.match(textContent(beforeBadges[1]!.children[0]), /app - merged$/);
     const callsBefore = harness.fetchCalls.length;
     assert.equal(callsBefore, 2);
     assert.deepEqual(
@@ -649,8 +655,8 @@ test('bridge mode refreshes low-approval badges every 2 minutes and 2+ approval 
 
     const after = harness.render('MessageText', { msg });
     const afterBadges = findBadges(after.badges);
-    assert.match(String(afterBadges[0]!.children[0]), /app - 2 approvals$/);
-    assert.match(String(afterBadges[1]!.children[0]), /app - merged$/);
+    assert.match(textContent(afterBadges[0]!.children[0]), /app - 2 approvals$/);
+    assert.match(textContent(afterBadges[1]!.children[0]), /app - merged$/);
     assert.equal(harness.fetchCalls.length, callsBefore + 1);
     const callsAfterSecondFetch = harness.fetchCalls.length;
     const lastBody = JSON.parse(String(harness.fetchCalls.at(-1)?.init?.body ?? '{}')) as {
@@ -806,7 +812,7 @@ test('old cached-only lookups do not block recent lookups for the same PR', asyn
   const recentTree = harness.render('MessageText', { msg: recentMsg });
   const badges = findBadges(recentTree.badges);
   assert.equal(badges.length, 1);
-  assert.match(String(badges[0]!.children[0]), /app - 0 approvals/);
+  assert.match(textContent(badges[0]!.children[0]), /app - 0 approvals/);
   assert.equal(harness.fetchCalls.length, 2);
   clearFakeIntervals();
 });
@@ -844,7 +850,7 @@ test('skips uncached lookups for messages older than 2 weeks', async () => {
   recentAttempt.runEffects();
   await settle();
   const recentTree = harness.render('MessageText', { msg: recentMsg });
-  assert.match(String(findBadges(recentTree.badges)[0]!.children[0]), /app - merged/);
+  assert.match(textContent(findBadges(recentTree.badges)[0]!.children[0]), /app - merged/);
   assert.equal(harness.fetchCalls.length, 1);
 
   const replaceHarness = createHarness(
@@ -896,7 +902,7 @@ test('shows cached badges for old messages without refetching', async () => {
   oldAttempt.runEffects();
   await settle();
   const oldTree = restarted.render('MessageText', { msg: oldMsg });
-  assert.match(String(findBadges(oldTree.badges)[0]!.children[0]), /app - merged/);
+  assert.match(textContent(findBadges(oldTree.badges)[0]!.children[0]), /app - merged/);
   assert.equal(restarted.fetchCalls.length, 0);
   clearFakeIntervals();
 });
@@ -953,10 +959,12 @@ test('server mode batches all PRs in one request and polls the server cache', as
   for (const [index, number] of [120, 121].entries()) {
     const content = badges[index]!.children[0] as ReactNode;
     assert.equal(content.props.className, 'slick-gh-helper-badge-content');
-    assert.equal(
-      (content.children[0] as ReactNode).children[0],
-      'app - 2 approvals',
-    );
+    const label = content.children[0] as ReactNode;
+    assert.equal(label.props.className, 'slick-gh-helper-badge-label');
+    assert.equal(textContent(label), 'app - 2 approvals');
+    const repo = label.children[0] as ReactNode;
+    assert.equal(repo.props.className, 'slick-gh-helper-badge-repo');
+    assert.equal(repo.children[0], 'app');
     assert.equal(
       (content.children[1] as ReactNode).children[0],
       `main <- feature/${number}`,
@@ -1054,7 +1062,7 @@ test('bridge mode does not cache bridge outages and recovers when the bridge ret
   const tree = online.render('MessageText', {
     msg: { text: 'https://github.com/acme/app/pull/50' },
   });
-  assert.match(String(findBadges(tree.badges)[0]!.children[0]), /app - 3 approvals/);
+  assert.match(textContent(findBadges(tree.badges)[0]!.children[0]), /app - 3 approvals/);
   assert.equal(
     findBadges(tree.badges)[0]!.props.className,
     'slick-gh-helper-badge slick-gh-helper-badge--green',
@@ -1096,7 +1104,7 @@ test('does not cache a cancellation when the plugin becomes inactive mid-request
   const tree = harness.render('MessageText', {
     msg: { text: 'https://github.com/acme/app/pull/60' },
   });
-  assert.match(String(findBadges(tree.badges)[0]!.children[0]), /app - 0 approvals/);
+  assert.match(textContent(findBadges(tree.badges)[0]!.children[0]), /app - 0 approvals/);
   assert.equal(
     findBadges(tree.badges)[0]!.props.className,
     'slick-gh-helper-badge slick-gh-helper-badge--zero',
@@ -1117,7 +1125,7 @@ test('leaves a single approval with the neutral badge style', async () => {
     msg: { text: 'https://github.com/acme/app/pull/70' },
   });
   const badge = findBadges(tree.badges)[0]!;
-  assert.match(String(badge.children[0]), /app - 1 approval$/);
+  assert.match(textContent(badge.children[0]), /app - 1 approval$/);
   assert.equal(badge.props.className, 'slick-gh-helper-badge');
 });
 
@@ -1347,7 +1355,10 @@ test('replaceLink visual mode replaces rendered Slack links with colored status 
     'slick-gh-helper-link-badge slick-gh-helper-link-badge--green',
   );
   assert.equal(openBadge.props.href, 'https://github.com/acme/app/pull/12');
-  assert.equal(openBadge.props.children, 'app - 2 approvals');
+  const openLabel = openBadge.props.children as ReactNode;
+  assert.equal(openLabel.props.className, 'slick-gh-helper-badge-label');
+  assert.equal(textContent(openLabel), 'app - 2 approvals');
+  assert.equal((openLabel.children[0] as ReactNode).props.className, 'slick-gh-helper-badge-repo');
 
   const mergedNode = renderLink({
     url: 'https://github.com/acme/app/pull/13',
@@ -1359,7 +1370,10 @@ test('replaceLink visual mode replaces rendered Slack links with colored status 
     mergedBadge.props.className,
     'slick-gh-helper-link-badge slick-gh-helper-link-badge--merged',
   );
-  assert.equal(mergedBadge.props.children, 'app - merged');
+  const mergedLabel = mergedBadge.props.children as ReactNode;
+  assert.equal(mergedLabel.props.className, 'slick-gh-helper-badge-label');
+  assert.equal(textContent(mergedLabel), 'app - merged');
+  assert.equal((mergedLabel.children[0] as ReactNode).props.className, 'slick-gh-helper-badge-repo');
 
   const unrelatedNode = renderLink({
     url: 'https://github.com/acme/app/pull/999',
@@ -1466,15 +1480,18 @@ test('optionally shows target <- source branch direction under the status in bot
   const badge = findBadges(badgeTree.badges)[0]!;
   const badgeContent = badge.children[0] as ReactNode;
   assert.equal(badgeContent.props.className, 'slick-gh-helper-badge-content');
-  assert.deepEqual(
-    badgeContent.children.map((child) => ({
-      className: (child as ReactNode).props.className,
-      text: (child as ReactNode).children[0],
-    })),
-    [
-      { className: 'slick-gh-helper-badge-label', text: 'app - 2 approvals' },
-      { className: 'slick-gh-helper-badge-branches', text: 'main <- feature/foo' },
-    ],
+  const label = badgeContent.children[0] as ReactNode;
+  assert.equal(label.props.className, 'slick-gh-helper-badge-label');
+  assert.equal(textContent(label), 'app - 2 approvals');
+  const repo = label.children[0] as ReactNode;
+  assert.equal(repo.props.className, 'slick-gh-helper-badge-repo');
+  assert.equal(repo.children[0], 'app');
+  const branches = badgeContent.children[1] as ReactNode;
+  assert.equal(branches.props.className, 'slick-gh-helper-badge-branches');
+  assert.equal(branches.children[0], 'main <- feature/foo');
+  assert.match(
+    badgeHarness.styles[0]!.css ?? '',
+    /\.slick-gh-helper-badge-repo\s*\{[^}]*font-weight:\s*800/,
   );
 
   const defaultHarness = createHarness(branchFetch(), new Map());
@@ -1483,7 +1500,10 @@ test('optionally shows target <- source branch direction under the status in bot
   defaultAttempt.runEffects();
   await settle();
   const defaultTree = defaultHarness.render('MessageText', { msg });
-  assert.equal(findBadges(defaultTree.badges)[0]!.children[0], 'app - 2 approvals');
+  const defaultLabel = findBadges(defaultTree.badges)[0]!.children[0] as ReactNode;
+  assert.equal(defaultLabel.props.className, 'slick-gh-helper-badge-label');
+  assert.equal(textContent(defaultLabel), 'app - 2 approvals');
+  assert.equal((defaultLabel.children[0] as ReactNode).props.className, 'slick-gh-helper-badge-repo');
 
   const linkHarness = createHarness(branchFetch(), new Map(), {
     displayMode: 'replaceLink',
@@ -1508,7 +1528,10 @@ test('optionally shows target <- source branch direction under the status in bot
   assert.equal(linkBadge.type, OriginalLink);
   const linkContent = linkBadge.props.children as ReactNode;
   assert.equal(linkContent.props.className, 'slick-gh-helper-badge-content');
-  assert.equal((linkContent.children[0] as ReactNode).children[0], 'app - 2 approvals');
+  const linkLabel = linkContent.children[0] as ReactNode;
+  assert.equal(linkLabel.props.className, 'slick-gh-helper-badge-label');
+  assert.equal(textContent(linkLabel), 'app - 2 approvals');
+  assert.equal((linkLabel.children[0] as ReactNode).props.className, 'slick-gh-helper-badge-repo');
   assert.equal((linkContent.children[1] as ReactNode).children[0], 'main <- feature/foo');
   clearFakeIntervals();
 });
@@ -1572,7 +1595,10 @@ test('refetches cached statuses missing sourceBranch for recent messages but not
   await settle();
   assert.equal(oldHarness.fetchCalls.length, 0);
   const oldTree = oldHarness.render('MessageText', { msg: oldMsg });
-  assert.equal(findBadges(oldTree.badges)[0]!.children[0], 'app - merged');
+  const oldLabel = findBadges(oldTree.badges)[0]!.children[0] as ReactNode;
+  assert.equal(oldLabel.props.className, 'slick-gh-helper-badge-label');
+  assert.equal(textContent(oldLabel), 'app - merged');
+  assert.equal((oldLabel.children[0] as ReactNode).props.className, 'slick-gh-helper-badge-repo');
   clearFakeIntervals();
 });
 
