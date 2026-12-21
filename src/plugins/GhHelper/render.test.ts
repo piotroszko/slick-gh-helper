@@ -627,7 +627,7 @@ test('renders each configurable badge design with its distinct structure', async
 
     if (design === 'miniCard') {
       const verdicts = badges.map((badge) => textContent(findByClass(badge, 'slick-gh-helper-card-verdict')));
-      assert.deepEqual(verdicts, ['Needs review', 'Needs review', '', '', 'Merged']);
+      assert.deepEqual(verdicts, ['Needs review', 'Needs review', 'Ready', 'Ready', 'Merged']);
       const dots = badges.map((badge) => findByClass(badge, 'slick-gh-helper-card-dot').length);
       assert.deepEqual(dots, [0, 0, 0, 0, 0]);
       const pipTexts = badges.map((badge) =>
@@ -701,7 +701,7 @@ test('renders each configurable badge design with its distinct structure', async
     const markers: Record<typeof design, string[]> = {
       approvalMeter: ['2 approvals'],
       ledgerChip: ['READY', '#3', '2/2'],
-      miniCard: ['#3', '2 of 2'],
+      miniCard: ['Ready', '#3', '2 of 2'],
       splitTag: ['Ready', '2/2'],
     };
     for (const marker of markers[design]) {

@@ -423,11 +423,9 @@ function cardContent(pr, status, showBranches, thresholds) {
     React.createElement("span", { key: "repo", className: "slick-gh-helper-badge-repo" }, pr.repo),
     React.createElement("span", { key: "num", className: "slick-gh-helper-card-num" }, `#${pr.number}`)
   ];
-  if (verdict !== "Ready") {
-    headChildren.push(
-      React.createElement("span", { key: "verdict", className: "slick-gh-helper-card-verdict" }, verdict)
-    );
-  }
+  headChildren.push(
+    React.createElement("span", { key: "verdict", className: "slick-gh-helper-card-verdict" }, verdict)
+  );
   const metaChildren = [
     pips,
     React.createElement("span", { key: "count", className: "slick-gh-helper-card-count" }, countText)
