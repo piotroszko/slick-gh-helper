@@ -1809,8 +1809,8 @@ test('renders each configurable badge design with its distinct structure', async
     assert.match(String(badges[4]!.props.className), /--merged/);
 
     if (design === 'approvalMeter') {
-      const glyphs = badges.map((badge) => textContent(findByClass(badge, 'slick-gh-helper-meter-glyph')));
-      assert.deepEqual(glyphs, ['○', '○', '✓', '✓', '✓']);
+      const glyphs = badges.map((badge) => findByClass(badge, 'slick-gh-helper-meter-glyph').length);
+      assert.deepEqual(glyphs, [0, 0, 0, 0, 0]);
       const meterSizes = badges.map((badge) => findByClass(badge, 'slick-gh-helper-meter')[0]?.children.length ?? 0);
       assert.deepEqual(meterSizes, [2, 2, 2, 1, 0]);
       const firstMeter = findByClass(badges[0]!, 'slick-gh-helper-meter')[0]!;
@@ -1838,13 +1838,13 @@ test('renders each configurable badge design with its distinct structure', async
 
     if (design === 'miniCard') {
       const verdicts = badges.map((badge) => textContent(findByClass(badge, 'slick-gh-helper-card-verdict')));
-      assert.deepEqual(verdicts, [
-        'Needs review',
-        'Needs review',
-        'Ready',
-        'Ready',
-        'Merged',
-      ]);
+      assert.deepEqual(verdicts, ['Needs review', 'Needs review', '', '', 'Merged']);
+      const dots = badges.map((badge) => findByClass(badge, 'slick-gh-helper-card-dot').length);
+      assert.deepEqual(dots, [0, 0, 0, 0, 0]);
+      const pipTexts = badges.map((badge) =>
+        findByClass(badge, 'slick-gh-helper-card-pip').map((pip) => textContent(pip)),
+      );
+      assert.deepEqual(pipTexts, [['', ''], ['', ''], ['', ''], [''], ['', '']]);
       const nums = badges.map((badge) => textContent(findByClass(badge, 'slick-gh-helper-card-num')));
       assert.deepEqual(nums, ['#1', '#2', '#3', '#4', '#5']);
       const pipCounts = badges.map((badge) => findByClass(badge, 'slick-gh-helper-card-pip').length);
@@ -1910,9 +1910,9 @@ test('renders each configurable badge design with its distinct structure', async
     assert.ok(renderedText.includes('main'), `${design} link should render branch line`);
     assert.ok(renderedText.includes('development'), `${design} link should render source branch`);
     const markers: Record<typeof design, string[]> = {
-      approvalMeter: ['2 approvals', '✓'],
+      approvalMeter: ['2 approvals'],
       ledgerChip: ['READY', '#3', '2/2'],
-      miniCard: ['Ready', '#3', '2 of 2'],
+      miniCard: ['#3', '2 of 2'],
       splitTag: ['Ready', '2/2'],
     };
     for (const marker of markers[design]) {

@@ -339,8 +339,6 @@ function classicContent(pr, status, showBranches) {
   );
 }
 function meterContent(pr, status, showBranches, thresholds) {
-  const ready = isReady(status, thresholds);
-  const glyph = status.merged || ready ? "\u2713" : "\u25CB";
   const required = requiredCount(status, thresholds);
   const slots = Math.min(required, 4);
   const filled = Math.min(status.approvals, slots);
@@ -367,10 +365,7 @@ function meterContent(pr, status, showBranches, thresholds) {
     const branches = branchRow(status);
     if (branches) contentChildren.push(branches);
   }
-  return [
-    React.createElement("span", { key: "glyph", className: "slick-gh-helper-meter-glyph" }, glyph),
-    React.createElement("span", { key: "content", className: "slick-gh-helper-meter-content" }, contentChildren)
-  ];
+  return React.createElement("span", { className: "slick-gh-helper-meter-content" }, contentChildren);
 }
 function ledgerContent(pr, status, showBranches, thresholds) {
   const ready = isReady(status, thresholds);
@@ -418,13 +413,21 @@ function cardContent(pr, status, showBranches, thresholds) {
         {
           key: index,
           className: index < filled ? "slick-gh-helper-card-pip slick-gh-helper-card-pip--on" : "slick-gh-helper-card-pip"
-        },
-        index < filled ? "\u2713" : ""
+        }
       )
     )
   );
   const hasBranches = showBranches && status.branch && status.sourceBranch;
   const countText = hasBranches ? `${filled} of ${required}` : `${filled} of ${required} approvals`;
+  const headChildren = [
+    React.createElement("span", { key: "repo", className: "slick-gh-helper-badge-repo" }, pr.repo),
+    React.createElement("span", { key: "num", className: "slick-gh-helper-card-num" }, `#${pr.number}`)
+  ];
+  if (verdict !== "Ready") {
+    headChildren.push(
+      React.createElement("span", { key: "verdict", className: "slick-gh-helper-card-verdict" }, verdict)
+    );
+  }
   const metaChildren = [
     pips,
     React.createElement("span", { key: "count", className: "slick-gh-helper-card-count" }, countText)
@@ -438,14 +441,7 @@ function cardContent(pr, status, showBranches, thresholds) {
     );
   }
   return [
-    React.createElement(
-      "span",
-      { key: "head", className: "slick-gh-helper-card-head" },
-      React.createElement("span", { key: "dot", className: "slick-gh-helper-card-dot" }),
-      React.createElement("span", { key: "repo", className: "slick-gh-helper-badge-repo" }, pr.repo),
-      React.createElement("span", { key: "num", className: "slick-gh-helper-card-num" }, `#${pr.number}`),
-      React.createElement("span", { key: "verdict", className: "slick-gh-helper-card-verdict" }, verdict)
-    ),
+    React.createElement("span", { key: "head", className: "slick-gh-helper-card-head" }, headChildren),
     React.createElement("span", { key: "meta", className: "slick-gh-helper-card-meta" }, metaChildren)
   ];
 }
@@ -897,7 +893,7 @@ var settings = {
     default: "classic",
     options: [
       { value: "classic", label: "Classic pill \u2014 repo + status + branch line" },
-      { value: "approvalMeter", label: "Approval Meter Pill \u2014 glyph + approval meter" },
+      { value: "approvalMeter", label: "Approval Meter Pill \u2014 approval meter" },
       { value: "ledgerChip", label: "Monospace Ledger Chip \u2014 #12 \xB7 OPEN/READY \xB7 2/2" },
       { value: "miniCard", label: "Mini PR Card \u2014 verdict + pips + branch chips" },
       { value: "splitTag", label: "Split Status Tag \u2014 solid verdict + progress count" }
@@ -1239,6 +1235,17 @@ var STYLE = `
 .slick-gh-helper-link-badge:has(.slick-gh-helper-badge-content) {
   padding: 2px 9px 2px 7px !important;
 }
+.slick-gh-helper-badge:has(.slick-gh-helper-badge-label),
+.slick-gh-helper-link-badge:has(.slick-gh-helper-badge-label) {
+  --slick-gh-radius: 5px;
+  --slick-gh-padding: 3px 10px 3px 8px;
+  padding: var(--slick-gh-padding) !important;
+}
+.slick-gh-helper-badge:has(.slick-gh-helper-badge-label)::before,
+.slick-gh-helper-link-badge:has(.slick-gh-helper-badge-label)::before {
+  display: none;
+  content: none;
+}
 .slick-gh-helper-badge--zero,
 .slick-gh-helper-link-badge--zero {
   --slick-gh-border: rgba(128, 128, 128, 0.42);
@@ -1328,30 +1335,6 @@ var STYLE = `
   --slick-gh-radius: 12px;
   --slick-gh-font-weight: 500;
   --slick-gh-shadow: 0 1px 0 rgba(0, 0, 0, 0.06);
-}
-.slick-gh-helper-meter-glyph {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  border: 1.5px solid currentColor;
-  border-radius: 50%;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 1;
-  opacity: 0.7;
-}
-.slick-gh-helper-design-meter[class*="--zero"] .slick-gh-helper-meter-glyph {
-  border-style: dashed;
-  opacity: 0.8;
-}
-.slick-gh-helper-design-meter[class*="--green"] .slick-gh-helper-meter-glyph,
-.slick-gh-helper-design-meter[class*="--merged"] .slick-gh-helper-meter-glyph {
-  border-color: var(--slick-gh-accent);
-  color: var(--slick-gh-accent);
-  opacity: 1;
 }
 .slick-gh-helper-meter-content {
   display: inline-flex;
@@ -1498,19 +1481,6 @@ var STYLE = `
   display: flex;
   align-items: center;
   gap: 6px;
-}
-.slick-gh-helper-card-dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: currentColor;
-  opacity: 0.5;
-}
-.slick-gh-helper-design-card[class*="--green"] .slick-gh-helper-card-dot,
-.slick-gh-helper-design-card[class*="--merged"] .slick-gh-helper-card-dot {
-  background: var(--slick-gh-accent);
-  opacity: 1;
 }
 .slick-gh-helper-card-num {
   color: inherit;

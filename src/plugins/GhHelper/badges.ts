@@ -151,8 +151,6 @@ function meterContent(
   showBranches: boolean,
   thresholds: ReadonlyMap<string, number>,
 ): unknown {
-  const ready = isReady(status, thresholds);
-  const glyph = status.merged || ready ? '✓' : '○';
   const required = requiredCount(status, thresholds);
   const slots = Math.min(required, 4);
   const filled = Math.min(status.approvals, slots);
@@ -181,10 +179,7 @@ function meterContent(
     const branches = branchRow(status);
     if (branches) contentChildren.push(branches);
   }
-  return [
-    React.createElement('span', { key: 'glyph', className: 'slick-gh-helper-meter-glyph' }, glyph),
-    React.createElement('span', { key: 'content', className: 'slick-gh-helper-meter-content' }, contentChildren),
-  ];
+  return React.createElement('span', { className: 'slick-gh-helper-meter-content' }, contentChildren);
 }
 
 function ledgerContent(
@@ -244,12 +239,20 @@ function cardContent(
           key: index,
           className: index < filled ? 'slick-gh-helper-card-pip slick-gh-helper-card-pip--on' : 'slick-gh-helper-card-pip',
         },
-        index < filled ? '✓' : '',
       ),
     ),
   );
   const hasBranches = showBranches && status.branch && status.sourceBranch;
   const countText = hasBranches ? `${filled} of ${required}` : `${filled} of ${required} approvals`;
+  const headChildren: unknown[] = [
+    React.createElement('span', { key: 'repo', className: 'slick-gh-helper-badge-repo' }, pr.repo),
+    React.createElement('span', { key: 'num', className: 'slick-gh-helper-card-num' }, `#${pr.number}`),
+  ];
+  if (verdict !== 'Ready') {
+    headChildren.push(
+      React.createElement('span', { key: 'verdict', className: 'slick-gh-helper-card-verdict' }, verdict),
+    );
+  }
   const metaChildren: unknown[] = [
     pips,
     React.createElement('span', { key: 'count', className: 'slick-gh-helper-card-count' }, countText),
@@ -263,14 +266,7 @@ function cardContent(
     );
   }
   return [
-    React.createElement(
-      'span',
-      { key: 'head', className: 'slick-gh-helper-card-head' },
-      React.createElement('span', { key: 'dot', className: 'slick-gh-helper-card-dot' }),
-      React.createElement('span', { key: 'repo', className: 'slick-gh-helper-badge-repo' }, pr.repo),
-      React.createElement('span', { key: 'num', className: 'slick-gh-helper-card-num' }, `#${pr.number}`),
-      React.createElement('span', { key: 'verdict', className: 'slick-gh-helper-card-verdict' }, verdict),
-    ),
+    React.createElement('span', { key: 'head', className: 'slick-gh-helper-card-head' }, headChildren),
     React.createElement('span', { key: 'meta', className: 'slick-gh-helper-card-meta' }, metaChildren),
   ];
 }

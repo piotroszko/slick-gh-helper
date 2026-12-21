@@ -43,7 +43,7 @@ export const settings = {
     default: 'classic',
     options: [
       { value: 'classic', label: 'Classic pill — repo + status + branch line' },
-      { value: 'approvalMeter', label: 'Approval Meter Pill — glyph + approval meter' },
+      { value: 'approvalMeter', label: 'Approval Meter Pill — approval meter' },
       { value: 'ledgerChip', label: 'Monospace Ledger Chip — #12 · OPEN/READY · 2/2' },
       { value: 'miniCard', label: 'Mini PR Card — verdict + pips + branch chips' },
       { value: 'splitTag', label: 'Split Status Tag — solid verdict + progress count' },
