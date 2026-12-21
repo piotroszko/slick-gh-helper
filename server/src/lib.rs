@@ -1,3 +1,4 @@
+mod config;
 mod graphql;
 mod model;
 mod server;
